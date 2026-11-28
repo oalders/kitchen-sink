@@ -1,7 +1,7 @@
 ---
 name: pin-gh-actions
 description: Use when adding, bumping, or editing any `uses:` line in `.github/workflows/*` or an `action.yml`.
-version: 1.0.0
+version: 1.0.1
 ---
 
 # Pin GitHub Actions
@@ -12,7 +12,11 @@ Pin every external `uses:` ref to a full commit SHA with the tag as a trailing c
 
 ```yaml
 - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:
+    persist-credentials: false
 ```
+
+The `persist-credentials: false` comes from `kitchen-sink:least-privilege-gh-actions`, not this skill.
 
 **Why:** a tag or branch can be moved to different code after you review it; a commit SHA cannot. The comment keeps the pin readable and lets Dependabot bump SHA and comment together.
 

@@ -1,7 +1,7 @@
 ---
 name: tune-dependabot-config
 description: Use when adding, auditing, or editing `.github/dependabot.yml`, when that file has no `groups:` or no `cooldown:` block, when dependabot PRs are cluttering a repo's PR queue, or when the user wants dependabot PRs to auto-merge.
-version: 1.2.0
+version: 1.3.0
 ---
 
 # Tune Dependabot Config
@@ -123,6 +123,9 @@ Steps:
 name: Dependabot auto-merge
 
 on: pull_request
+
+permissions:
+  contents: read
 
 jobs:
   automerge:

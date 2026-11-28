@@ -92,7 +92,7 @@ claude plugin marketplace add oalders/kitchen-sink &&
 | Skill | Description |
 |-------|-------------|
 | **perl-review** | Flags Perl code that strays from your project standards — quoting, core-module use, URL building, test hygiene — reading a living rules doc you edit freely |
-| **least-privilege-gh-actions** | Gives GitHub Actions workflows a read-only `contents: read` token by default and stops `actions/checkout` persisting credentials |
+| **least-privilege-gh-actions** | Gives GitHub Actions workflows a least-privilege token and checkout, and reports privileged-trigger jobs that may run untrusted PR code |
 | **pin-gh-actions** | Pins every GitHub Actions `uses:` ref to a commit SHA with a version comment, and makes sure Dependabot bumps them |
 | **tune-dependabot-config** | Groups minor/patch Dependabot updates per ecosystem and adds a 7-day cooldown; optionally auto-merges minor/patch PRs |
 | **tune-gh-actions-timeouts** | Sets `timeout-minutes` on every GitHub Actions job, sized from recent successful run durations |
@@ -512,7 +512,7 @@ Flag-only reviewer that applies the living standards in `STANDARDS.md` to change
 
 #### least-privilege-gh-actions
 
-`least-privilege-gh-actions` sets a top-level `permissions: contents: read`, grants any wider scope per job, and sets `persist-credentials: false` on `actions/checkout`.
+`least-privilege-gh-actions` gives workflow tokens and checkouts least privilege, and reports privileged-trigger jobs that may run untrusted PR code.
 
 #### pin-gh-actions
 
@@ -546,7 +546,7 @@ Nine idempotent transforms applied to Dist::Zilla-style Perl GitHub Actions work
 - Replaces each `install-with-cpm`/`install-with-cpanm` step with `setup-cpm` + an explicit `cpm install` run step (`version: compat` pins cpm for Perls ≤ 5.22)
 - Drops pre-5.24 macOS/Windows matrix cells
 - SHA-pins every `uses:` ref via `pin-gh-actions`
-- Sets least-privilege token permissions and `persist-credentials: false` via `least-privilege-gh-actions`
+- Gives workflow tokens and checkouts least privilege via `least-privilege-gh-actions`
 - Finishes by setting `timeout-minutes` on every job via `tune-gh-actions-timeouts`
 - Each transform lands as its own commit; re-running is a no-op apart from tightening marked timeout defaults
 
@@ -560,7 +560,7 @@ Lands [`precious`](https://github.com/houseabsolute/precious) as the canonical t
 - Adds a `.github/workflows/lint.yml` job running `precious lint` — incrementally (`--git-diff-from` the PR base) on pull requests, `--all` on every other event, with a default `timeout-minutes`
 - Adds a checked-in `.githooks/pre-commit` hook that runs `precious lint --staged`
 - SHA-pins every `uses:` ref in `lint.yml` via `pin-gh-actions`
-- Sets least-privilege token permissions and `persist-credentials: false` on `lint.yml` via `least-privilege-gh-actions`
+- Gives `lint.yml`'s token and checkout least privilege via `least-privilege-gh-actions`
 
 Handles three modes: migrate (tidyall present), greenfield (no precious yet), tune (precious already configured). Each transform commits separately; re-running on a tuned repo is a no-op.
 

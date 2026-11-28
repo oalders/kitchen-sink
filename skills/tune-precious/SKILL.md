@@ -1,7 +1,7 @@
 ---
 name: tune-precious
 description: Use when adding, migrating to, or auditing `precious.toml` in a Perl repo (or any repo with a `typos.toml`), or when a repo still lints with Code::TidyAll (`.tidyallrc`, `tidyall.ini`, or `Test::TidyAll`, a tidyall prereqs block, or `[PerlCritic]` in `dist.ini`).
-version: 1.9.0
+version: 1.10.0
 ---
 
 # Tune Precious
@@ -40,7 +40,7 @@ Why:
 
 How to dispatch:
 - Brief the subagent with this SKILL.md's path as its working spec, and tell it that it is the dispatched worker: it follows the skill inline and does not dispatch again.
-- Tell the subagent the working directory.
+- Tell the subagent the working directory, which is the repository root.
 - Require the subagent to report back only: the summary line, the per-transform commit SHAs, and any skipped transforms with reason.
 - If a transform's verification fails, the subagent must stop and surface the failure rather than continuing or auto-reverting.
 
@@ -590,11 +590,13 @@ After editing `dist.ini`, re-run `dzil build --no-tgz` and confirm `.githooks/pr
 
 ### 8. Least-privilege token and checkout
 
-**What:** apply `kitchen-sink:least-privilege-gh-actions` to `.github/workflows/lint.yml` as this transform's one commit. Skip when `.github/workflows/lint.yml` does not exist. T8 covers only `lint.yml`; for a lint job T5 adds to another workflow file, run `kitchen-sink:least-privilege-gh-actions` on that file separately.
+**What:** apply `kitchen-sink:least-privilege-gh-actions` to `.github/workflows/lint.yml` as this transform's one commit. Skip when `.github/workflows/lint.yml` does not exist. T8 covers only `lint.yml`; for a lint job T5 adds to another workflow file, run `kitchen-sink:least-privilege-gh-actions` on that file separately. Load that skill with the Skill tool; it prints `Base directory for this skill: <dir>`, the `<skill base dir>` of its `check_workflow.py`. Pass the judgement inputs from its step 1.
 
 **Why its own transform:** an existing `lint.yml` that T5 leaves alone (already gated, or drift) still needs a least-privilege token and checkout, and a separate commit keeps that revertable.
 
-**Verify:** the `kitchen-sink:least-privilege-gh-actions` Verify checks pass for `lint.yml`. If the skill reports `lint.yml`, T8 is DRIFT in the Algorithm: write nothing and carry the report into the drift list.
+**Outcome:** from that skill's `--apply` run: DRIFT when its `action` is `skip`, else APPLY when the skill changes `lint.yml`, else NO-OP. Add the `drift` field of that skill's last run (its step 4 `--verify` if that ran, else the `--apply` run) to the drift count D in Algorithm step 3, per the drift rule in the `check_workflow.py` docstring, whatever the outcome; each counted entry is one drift item.
+
+**Verify:** the `kitchen-sink:least-privilege-gh-actions` Verify passes for `lint.yml`.
 
 ## Algorithm
 
@@ -739,7 +741,7 @@ After **each** transform, before committing:
 | 5 | `python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/lint.yml"))'` exits 0; the lint step gates on `github.event_name` (not `github.ref`), binds `EVENT_NAME`/`BASE_REF` via `env:` (no `${{ … }}` in `run:`), has a `--git-diff-from origin/$BASE_REF` PR arm with no `git fetch` and an `--all` else arm, and `checkout` uses `fetch-depth: 0`; if T5 wrote the file fresh, the `precious` job sets `timeout-minutes` |
 | 6 | `sh -n .githooks/pre-commit` exits 0; `[ -x .githooks/pre-commit ]`; `grep -q 'precious lint' .githooks/pre-commit`; if a `make init` target was added, it runs `git config core.hooksPath .githooks`; if `dist.ini` exists, `dzil build --no-tgz` exits 0 and `find <DistName>-*/ -path '*/.githooks/pre-commit'` returns nothing |
 | 7 | the `kitchen-sink:pin-gh-actions` Verify checks pass for `lint.yml` and `.github/dependabot.yml` |
-| 8 | the `kitchen-sink:least-privilege-gh-actions` Verify checks pass for `lint.yml` |
+| 8 | the `kitchen-sink:least-privilege-gh-actions` Verify passes for `lint.yml`; a relayed violation is counted per T8's Outcome and does not stop the run, and only exit 2 fails it |
 
 Do not auto-revert on failure — that hides bugs in the skill. Stop and surface the failure for human inspection.
 
