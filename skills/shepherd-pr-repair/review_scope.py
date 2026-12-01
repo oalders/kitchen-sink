@@ -10,7 +10,8 @@ pre-rebase PR head, --rebased the HEAD right after the rebase; `mode` is
 docs/superpowers/specs/2026-11-14-rebase-scoped-review-design.md.
 
 Since mode (/fix-gh-issue rounds 2+): SHA is the head the last round reviewed;
-`mode` is `incremental` (review SHA..HEAD) or `full`. See
+`mode` is `incremental` (review SHA..HEAD), `reviewed` (a squash or reword kept
+the reviewed branch diff, so there is nothing to review) or `full`. See
 docs/superpowers/specs/2026-11-28-incremental-review-rounds-design.md.
 
 Writes the scope files to <git-dir>/kitchen-sink/scope/ (per worktree, replaced
@@ -148,6 +149,9 @@ def since_scope(since, kdir):
     if since == head:
         raise Full("no commits since the reviewed head")
     if git("merge-base", since, head).strip() != since:
+        if reviewed(os.path.join(kdir, "reviewed"), head):
+            return {"mode": "reviewed", "reason": "HEAD's branch diff was already reviewed", "since": since,
+                    "head": head}
         raise Full(f"{since} is not an ancestor of HEAD")
     return {"mode": "incremental", "reason": "only commits since the reviewed head", "since": since, "head": head}
 

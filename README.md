@@ -113,7 +113,7 @@ Hooks live in `hooks/hooks.json` at the plugin root.
 
 | Hook | Description |
 |------|-------------|
-| **suggest-review-after-commit** | Smart PostToolUse hook that runs after a successful `git commit`. On `fix-NNN` branches it points only at `/code-review-intense-flow` (required by fix-gh-issue before the PR); elsewhere it offers `/code-review-intense-flow` first as the default, plus the relevant specialists (`/frontend-review`, `/playwright-review`, `/security-review`, `/agent-instructions-review`, or `/request-review`) based on file types and patterns |
+| **suggest-review-after-commit** | Smart PostToolUse hook that runs after a successful `git commit`. On `fix-NNN` branches it points only at `/code-review-intense-flow` (required by fix-gh-issue before the PR), and stays silent when the branch diff was already reviewed (e.g. after a squash); elsewhere it offers `/code-review-intense-flow` first as the default, plus the relevant specialists (`/frontend-review`, `/playwright-review`, `/security-review`, `/agent-instructions-review`, or `/request-review`) based on file types and patterns |
 | **require-review-before-pr** | On `fix-NNN` branches, denies `gh pr create` / `gh pr ready` until the current HEAD SHA, or an identical branch diff, has a recorded `/code-review-intense-flow` review covering the whole branch, so clean rebases pass (recorded via PostToolUse `Skill` and UserPromptSubmit). Fail-open; user-only bypass via `KITCHEN_SINK_ALLOW_UNREVIEWED_PR=1` |
 
 ## Commands Overview
@@ -582,7 +582,7 @@ Triggers when the repo contains a `dist.ini` file or the user mentions `dzil`, `
 
 Automatically suggests the most relevant review command(s) after you commit changes, with **interactive multi-select** to choose one or more reviews to run immediately. It is a deterministic `command` hook that stays completely silent on every Bash call except a *successful* `git commit`, so it never interrupts unrelated commands or in-flight workflows.
 
-On `fix-NNN` branches (the `/fix-gh-issue` workflow) it skips the menu and points only at `/code-review-intense-flow`, which that workflow requires before the PR (see [require-review-before-pr](#require-review-before-pr)). Elsewhere the menu lists **Intense-flow (`/code-review-intense-flow`)** first as the default — it routes to the general reviewer, security, and the path-matched specialists below automatically — followed by the specialists whose files are present:
+On `fix-NNN` branches (the `/fix-gh-issue` workflow) it skips the menu and points only at `/code-review-intense-flow`, which that workflow requires before the PR (see [require-review-before-pr](#require-review-before-pr)), and stays silent when the branch diff was already reviewed (e.g. after a squash). Elsewhere the menu lists **Intense-flow (`/code-review-intense-flow`)** first as the default — it routes to the general reviewer, security, and the path-matched specialists below automatically — followed by the specialists whose files are present:
 
 **Frontend Review (`/frontend-review`)**
 - Triggered by: `.tsx`, `.jsx`, `.vue`, `.css`, `.scss`, `.html`
