@@ -28,20 +28,11 @@ import re
 import subprocess
 import sys
 
-FIX_BRANCH_RE = re.compile(r"^fix-\d+$")
+# Explicit path: the hook dir is not on sys.path under PYTHONSAFEPATH.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from command_text import runs_git_commit  # noqa: E402
 
-# A `git commit` invocation: `git` (with optional global flags like -C path,
-# -c key=val, --git-dir=...) followed by the `commit` subcommand. Anchored so it
-# does not match `commit` appearing inside a commit message or an unrelated
-# string. Word-boundary on `commit` so `git commit-tree` does not match.
-GIT_COMMIT_RE = re.compile(
-    r"""(?:^|[;&|]|\bthen\b|\bdo\b|&&|\|\|)   # statement boundary
-        \s*git\b                               # the git binary
-        (?:\s+-{1,2}[^\s]+(?:\s+[^\s-][^\s]*)?)*  # optional global flags/args
-        \s+commit(?![-\w])                     # the commit subcommand (not commit-tree)
-    """,
-    re.VERBOSE,
-)
+FIX_BRANCH_RE = re.compile(r"^fix-\d+$")
 
 # Flags that mean "not an actual commit was created", so we skip the suggestion.
 NON_COMMITTING = re.compile(r"(?<!\S)(--help|-h|--dry-run)(?!\S)")
@@ -58,7 +49,7 @@ FAILURE_MARKERS = (
 
 def is_successful_commit(command: str, response) -> bool:
     """True only when the command created a commit that appears to have succeeded."""
-    if not command or not GIT_COMMIT_RE.search(command):
+    if not command or not runs_git_commit(command):
         return False
     if NON_COMMITTING.search(command):
         return False
