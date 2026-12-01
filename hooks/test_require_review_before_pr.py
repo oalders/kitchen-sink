@@ -205,6 +205,19 @@ class Gate(RepoCase):
         self.assertTrue(is_deny(proc))
         self.assertIn("pre-commit SHA", proc.stdout)
 
+    def test_commit_in_pr_body_not_chained(self):
+        # #264: `git commit` in a heredoc or quoted body is data, not a commit.
+        self.skill("code-review-intense-flow")
+        for cmd in ("gh pr create --body \"$(cat <<'EOF'\nDon't && git commit\nEOF\n)\"",
+                    'gh pr create --body "x && git commit -m y"'):
+            self.assertFalse(is_deny(self.bash(cmd)), cmd)
+
+    def test_commit_after_heredoc_still_chained(self):
+        self.skill("code-review-intense-flow")
+        for cmd in ("cat <<'EOF' >f\nx\nEOF\ngit add f && git commit -m y && gh pr create",
+                    "cat <<-EOF >f\n\tx\n\tEOF\ngit add f && git commit -m y && gh pr create"):
+            self.assertIn("pre-commit SHA", self.bash(cmd).stdout, cmd)
+
     def test_env_escape_hatch_allows(self):
         proc = self.bash("gh pr create", env=hook_env(**{ENV_BYPASS: "1"}))
         self.assertFalse(is_deny(proc))

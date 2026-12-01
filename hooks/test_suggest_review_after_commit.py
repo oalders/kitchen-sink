@@ -19,11 +19,6 @@ _spec = importlib.util.spec_from_file_location("suggest_review", _MOD_PATH)
 sr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sr)
 
-_PR_PATH = os.path.join(os.path.dirname(__file__), "require-review-before-pr.py")
-_pr_spec = importlib.util.spec_from_file_location("require_review", _PR_PATH)
-rr = importlib.util.module_from_spec(_pr_spec)
-_pr_spec.loader.exec_module(rr)
-
 
 def ok(stdout="", stderr="", interrupted=False):
     return {"stdout": stdout, "stderr": stderr, "interrupted": interrupted}
@@ -83,10 +78,17 @@ class IsSuccessfulCommit(unittest.TestCase):
         self.assertFalse(sr.is_successful_commit("", ok()))
         self.assertFalse(sr.is_successful_commit(None, ok()))
 
-    def test_regex_matches_require_review_copy(self):
-        # Both hooks must agree on what counts as a commit (#70).
-        self.assertEqual(sr.GIT_COMMIT_RE.pattern, rr.GIT_COMMIT_RE.pattern)
-        self.assertEqual(sr.GIT_COMMIT_RE.flags, rr.GIT_COMMIT_RE.flags)
+    def test_commit_in_data_text_skipped(self):
+        # #264: `git commit` inside a heredoc body or a quoted string is data.
+        heredoc = ("gh issue create --title t --body \"$(cat <<'EOF'\n"
+                   "Don't say \"done\" && git commit -m x\nEOF\n)\"")
+        self.assertFalse(sr.is_successful_commit(heredoc, ok()))
+        self.assertFalse(sr.is_successful_commit('gh pr create --body "x ; git commit y"', ok()))
+
+    def test_commit_after_stripped_data_detected(self):
+        msg = "git add f && git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\""
+        self.assertTrue(sr.is_successful_commit(msg, ok()))
+        self.assertTrue(sr.is_successful_commit("# don't\ngit add x && git commit -m m", ok()))
 
 
 class MainOutput(unittest.TestCase):

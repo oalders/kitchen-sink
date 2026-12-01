@@ -68,7 +68,8 @@ Known accepted gaps (fail-open by design)
   passed clean. The fix-and-re-review loop is still the workflow's job.
 - A complete chain is checked against plain files like the marker itself:
   the scope file and the ``since`` marker, not what the reviewers read.
-- Detection is a simple regex over the command string; shell aliases, wrapper
+- Detection is a regex over the command string (commit detection first drops
+  quoted text, heredoc bodies and comments); shell aliases, wrapper
   scripts, ``eval``, ``gh api`` calls that create PRs, or a ``cd`` to another
   repo earlier in the chain evade or confuse it. ``gh`` invoked by path
   (``/usr/bin/gh``, ``./gh``) or via an alias/wrapper is not detected.
@@ -98,6 +99,10 @@ import subprocess
 import sys
 import time
 
+# Explicit path: the hook dir is not on sys.path under PYTHONSAFEPATH.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from command_text import runs_git_commit  # noqa: E402
+
 ENV_BYPASS = "KITCHEN_SINK_ALLOW_UNREVIEWED_PR"
 # Each git call gets at most GIT_TIMEOUT, and all calls together share
 # TIME_BUDGET, which must stay well below every hooks.json timeout for this
@@ -122,17 +127,6 @@ SCOPE_RE = re.compile(r"(?:^|\s)scope=(\S+)")
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 
 FIX_BRANCH_RE = re.compile(r"^fix-\d+$")
-
-# Copy of GIT_COMMIT_RE in suggest-review-after-commit.py (hyphenated filename
-# blocks import); test_suggest_review_after_commit.py asserts they stay identical.
-GIT_COMMIT_RE = re.compile(
-    r"""(?:^|[;&|]|\bthen\b|\bdo\b|&&|\|\|)   # statement boundary
-        \s*git\b                               # the git binary
-        (?:\s+-{1,2}[^\s]+(?:\s+[^\s-][^\s]*)?)*  # optional global flags/args
-        \s+commit(?![-\w])                     # the commit subcommand (not commit-tree)
-    """,
-    re.VERBOSE,
-)
 
 # `gh [global flags] pr create|ready`, e.g. `gh -R o/r pr create`.
 GH_PR_RE = re.compile(
@@ -352,7 +346,7 @@ def handle_bash(payload, cwd):
     branch = git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
     if not branch or not FIX_BRANCH_RE.match(branch):
         return
-    if GIT_COMMIT_RE.search(command):
+    if runs_git_commit(command):
         deny(CHAINED_REASON)
         return
     sha = head_sha(cwd)
