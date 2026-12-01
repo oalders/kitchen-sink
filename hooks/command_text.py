@@ -44,7 +44,7 @@ def _strip_heredocs(text: str) -> str:
 
 
 def strip_data(command: str) -> str:
-    """Return command with heredoc bodies, quoted text and comments removed."""
+    """Return command with quoted text emptied (quotes kept), heredoc bodies and comments removed."""
     text = _strip_heredocs(command)
     out = []
     i, n = 0, len(text)
@@ -73,4 +73,5 @@ def strip_data(command: str) -> str:
 
 
 def runs_git_commit(command: str) -> bool:
+    """True when the command runs `git commit` outside quoted text, heredoc bodies and comments."""
     return bool(GIT_COMMIT_RE.search(strip_data(command)))
