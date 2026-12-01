@@ -10,8 +10,9 @@ pre-rebase PR head, --rebased the HEAD right after the rebase; `mode` is
 docs/superpowers/specs/2026-11-14-rebase-scoped-review-design.md.
 
 Since mode (/fix-gh-issue rounds 2+): SHA is the head the last round reviewed;
-`mode` is `incremental` (review SHA..HEAD), `reviewed` (a squash or reword kept
-the reviewed branch diff, so there is nothing to review) or `full`. See
+`mode` is `incremental` (review SHA..HEAD), `reviewed` (HEAD's branch diff
+matches a reviewed one (e.g. a squash, reword or clean rebase), so there is
+nothing to review) or `full`. See
 docs/superpowers/specs/2026-11-28-incremental-review-rounds-design.md.
 
 Writes the scope files to <git-dir>/kitchen-sink/scope/ (per worktree, replaced

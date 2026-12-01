@@ -270,14 +270,12 @@ class Since(RepoCase):
         self.git("commit", "-q", "--amend", "-m", "reworded")
         _, data = self.since(self.r)
         self.assertEqual(data["mode"], "reviewed")
+        self.assertEqual(data["since"], self.r)
         self.assertEqual(data["head"], self.git("rev-parse", "HEAD"))
 
     def test_non_ancestor_since_falls_back(self):
-        lines = list(LINES)
-        lines[5] = "amended\n"
-        with open(os.path.join(self.repo, "a.txt"), "w", encoding="utf-8") as fh:
-            fh.writelines(lines)
-        self.git("commit", "-q", "-a", "--amend", "-m", "amended")
+        self.git("reset", "-q", "--soft", "HEAD~1")
+        self.edit("amended\n", "amended")
         self.assertFull(self.since(self.r)[1], "not an ancestor")
 
     def test_since_at_head_falls_back(self):

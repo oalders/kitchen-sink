@@ -113,7 +113,7 @@ Hooks live in `hooks/hooks.json` at the plugin root.
 
 | Hook | Description |
 |------|-------------|
-| **suggest-review-after-commit** | Smart PostToolUse hook that runs after a successful `git commit`. On `fix-NNN` branches it points only at `/code-review-intense-flow` (required by fix-gh-issue before the PR), and stays silent when the branch diff was already reviewed (e.g. after a squash); elsewhere it offers `/code-review-intense-flow` first as the default, plus the relevant specialists (`/frontend-review`, `/playwright-review`, `/security-review`, `/agent-instructions-review`, or `/request-review`) based on file types and patterns |
+| **suggest-review-after-commit** | Smart PostToolUse hook that runs after a successful `git commit`. On `fix-NNN` branches it points only at `/code-review-intense-flow` (required by fix-gh-issue before the PR); elsewhere it offers `/code-review-intense-flow` first as the default, plus the relevant specialists (`/frontend-review`, `/playwright-review`, `/security-review`, `/agent-instructions-review`, or `/request-review`) based on file types and patterns |
 | **require-review-before-pr** | On `fix-NNN` branches, denies `gh pr create` / `gh pr ready` until the current HEAD SHA, or an identical branch diff, has a recorded `/code-review-intense-flow` review covering the whole branch, so clean rebases pass (recorded via PostToolUse `Skill` and UserPromptSubmit). Fail-open; user-only bypass via `KITCHEN_SINK_ALLOW_UNREVIEWED_PR=1` |
 
 ## Commands Overview

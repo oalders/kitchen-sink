@@ -17,9 +17,9 @@ from contextlib import redirect_stdout
 
 _MOD_PATH = os.path.join(os.path.dirname(__file__), "suggest-review-after-commit.py")
 _spec = importlib.util.spec_from_file_location("suggest_review", _MOD_PATH)
-GATE = os.path.join(os.path.dirname(__file__), "require-review-before-pr.py")
 sr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sr)
+GATE = os.path.join(os.path.dirname(__file__), "require-review-before-pr.py")
 
 
 def ok(stdout="", stderr="", interrupted=False):
@@ -186,6 +186,14 @@ class MainOutput(unittest.TestCase):
     def test_fix_branch_squash_changing_diff_still_suggests(self):
         ctx = self._ctx_in(self._reviewed_then_squashed(extra=True))
         self.assertIn("/code-review-intense-flow", ctx)
+
+    def test_fix_branch_suggests_when_diff_check_raises(self):
+        def boom(cwd, branch):
+            raise RuntimeError("boom")
+
+        self.addCleanup(setattr, sr, "diff_reviewed", sr.diff_reviewed)
+        sr.diff_reviewed = boom
+        self.assertEqual(self._ctx_in(self._repo_on("fix-123")), sr.FIX_BRANCH_SUGGESTION)
 
     def test_non_fix_branch_gets_menu(self):
         for branch in ("main", "fix-123-extra"):
