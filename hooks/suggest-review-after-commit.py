@@ -92,7 +92,7 @@ If you are in the middle of another workflow (e.g. fix-gh-issue) that has its ow
 
 FIX_BRANCH_SUGGESTION = """A git commit just succeeded on a fix-NNN branch (the fix-gh-issue workflow).
 
-That workflow requires `/code-review-intense-flow` (run it via the Skill tool) against the current HEAD before `gh pr create` / `gh pr ready`, and the require-review-before-pr hook enforces it: the PR command is denied until intense-flow has been run on this exact HEAD SHA. Any later commit that changes the branch diff needs a re-review. Do not substitute a single specialist review (e.g. `/security-review`) or offer a menu of reviewers — intense-flow already routes to them.
+That workflow requires `/code-review-intense-flow` (run it via the Skill tool) against the current HEAD before `gh pr create` / `gh pr ready`, and the require-review-before-pr hook enforces it: the PR command is denied until intense-flow has been run on this HEAD, or on an identical branch diff. Any later commit that changes the branch diff needs a re-review. Do not substitute a single specialist review (e.g. `/security-review`) or offer a menu of reviewers — intense-flow already routes to them.
 
 If you are mid-way through the workflow's own review step, continue it; otherwise run `/code-review-intense-flow` before opening or readying the PR."""
 
