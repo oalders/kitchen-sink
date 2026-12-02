@@ -401,6 +401,14 @@ class TestRules(unittest.TestCase):
         self.assertIsNone(rules.merge_request_outcome("cancelled"))
         self.assertIsNone(rules.merge_request_outcome(None))
 
+    def test_enqueue_pending(self):
+        request = {"uuid": None, "head": SHA, "status": "pending"}
+        self.assertTrue(rules.enqueue_pending(request, SHA, False))
+        self.assertFalse(rules.enqueue_pending(request, SHA, True))  # already queued
+        self.assertFalse(rules.enqueue_pending(request, "b" * 40, False))  # another head's
+        self.assertFalse(rules.enqueue_pending({**request, "status": "enqueued"}, SHA, False))
+        self.assertFalse(rules.enqueue_pending(None, SHA, False))
+
     def test_status_line(self):
         state = {"pr": 7, "automerge": "off-by-run", "repairs": 1, "rerun": 0, "infra": ["npm-flake", "dns"], "deadline": NOW}
         pr = {"headRefOid": SHA, "isInMergeQueue": True, "mergeQueueEntry": {"position": 2}}
@@ -765,7 +773,7 @@ class NextBase(Env):
             "deadline": NOW + 3600, "gated_head": SHA, "codex_passed": [], "automerge": "on", "repairs": 0,
             "rerun": 0, "infra": [], "requeued": None, "wait_first": False, "pending": None, "ended": False,
             "evidence_dir": None, "shown": None, "summary": None, "triage_verdict": None, "disabled_at": None,
-            "triggered": None,
+            "triggered": None, "stacked": False, "merge_request": None,
         }  # fmt: skip
         state.update(over)
         sh.save_state(7, state)
@@ -2119,6 +2127,16 @@ class Ejection(NextBase):
         self.assertIn(f"Run `{ENQUEUE}` before /shepherd-pr.", self.report(out))
         self.assertNotIn("--auto", self.report(out))
 
+    def test_new_run_ejected_stop_hints_merge_async(self):
+        self.live(shown=SHA, ended=True, **stacked(status="enqueued"))
+        self.replies["gh api graphql"] = queue([removal(created="t0"), {"__typename": "AddedToMergeQueueEvent", "createdAt": "t1"}, removal()])
+        self.matches({"status": "none"}, 1)
+        self.replies["gh pr checks 7"] = checks(check())
+        self.main("start", "--model", "Opus 5.5")
+        out = self.main("next")[1]
+        self.assert_stop(out, "STOP_EJECTED")
+        self.assertIn(f"Run `{ENQUEUE}` before /shepherd-pr.", self.report(out))
+
     def test_ejection_requeue_past_own_removal(self):
         self.live(shown=SHA, disabled_at="2027-01-15T07:30:00Z")
         times = ("2027-01-15T07:00:00Z", "2027-01-15T07:31:00Z", "2027-01-15T07:40:00Z", "2027-01-15T07:50:00Z")
@@ -3015,17 +3033,64 @@ class Watch(NextBase):
         out = self.main("next")[1]
         self.assertEqual(out["action"], "next")  # no STOP_GH_FAILED, and a pending request across passes isn't a turn-off
         self.assertEqual(self.calls.count(MERGE), 1)  # never retried once GitHub said stacked
-        self.assertEqual(self.calls.count(ENQUEUE), 1)
-        self.assertGreaterEqual(self.calls.count(RESULT), 2)
+        requests = [c for c in self.calls if c in (ENQUEUE, RESULT)]
+        self.assertEqual(requests[:2], [ENQUEUE, RESULT])
+        self.assertEqual(set(requests[1:]), {RESULT})  # sent once, then followed
         state = sh.load_state(7)
         self.assertEqual((state["stacked"], state["automerge"]), (True, "off-by-run"))
         self.assertEqual(state["merge_request"], {"uuid": UUID, "head": SHA, "status": "pending"})
 
-    def test_stacked_without_checks_waits(self):
-        self.live_stacked(automerge="off")
-        self.replies["gh pr checks 7"] = "[]"
+    def test_stacked_head_not_ready_waits(self):
+        cases = (
+            ("no checks", "[]", None),
+            ("pending check", checks(check("pending", "PENDING")), None),
+            ("review required", checks(check()), "REVIEW_REQUIRED"),
+        )
+        for name, reply, decision in cases:
+            with self.subTest(name):
+                self.calls.clear()
+                self.live_stacked(automerge="off")
+                self.replies["gh pr view 7"] = pr_full(autoMergeRequest=None, reviewDecision=decision)
+                self.replies["gh pr checks 7"] = reply
+                self.assertEqual(self.main("next")[1]["action"], "next")
+                self.assertNotIn(ENQUEUE, self.calls)
+
+    def test_stacked_enqueued_request_waits_for_the_queue(self):
+        self.live_stacked(**stacked())
+        self.replies[RESULT] = merge_request("enqueued")
         self.assertEqual(self.main("next")[1]["action"], "next")
+        self.assertIn(RESULT, self.calls)
         self.assertNotIn(ENQUEUE, self.calls)
+
+    def test_stacked_unknown_request_status_stops(self):
+        self.live_stacked(**stacked())
+        self.replies[RESULT] = merge_request("cancelled")
+        self.assert_stop(self.main("next")[1], "STOP_GH_FAILED")
+        self.assertEqual(self.calls.count(RESULT), 1)  # not waited out and retried
+
+    def test_stacked_request_without_id_is_sent_again(self):
+        self.live_stacked(**stacked())
+        sh.save_state(7, {**sh.load_state(7), "merge_request": {"uuid": None, "head": SHA, "status": "pending"}})  # a cut-off PUT
+        self.replies[RESULT] = merge_request("pending")
+        self.main("next")
+        self.assertIn(ENQUEUE, self.calls)
+        self.assertLess(self.calls.index(ENQUEUE), self.calls.index(RESULT))
+
+    def test_stacked_failed_put_stop_reports_it_pending(self):
+        self.live_stacked(automerge="off")
+        self.replies[ENQUEUE] = fail("HTTP 502")
+        out = self.main("next")[1]
+        self.assert_stop(out, "STOP_GH_FAILED")
+        self.assertTrue(out["enqueue_pending"])
+        self.assertEqual(self.calls.count(ENQUEUE), 1)
+
+    def test_new_run_follows_the_carried_request(self):
+        self.live_stacked(**stacked(), ended=True)
+        self.replies[RESULT] = merge_request("pending")
+        self.assertEqual(self.main("start", "--model", "Opus 5.5")[1], {"action": "next"})
+        self.assertEqual(self.main("next")[1]["action"], "next")
+        self.assertIn(RESULT, self.calls)
+        self.assertFalse([c for c in self.calls if c == ENQUEUE or c.startswith("gh pr merge")])
 
     def test_stacked_request_for_another_head_is_replaced(self):
         self.live_stacked(**stacked(head=OTHER))
@@ -3049,7 +3114,7 @@ class Watch(NextBase):
         self.replies[ENQUEUE] = merge_request(uuid="../../x")
         out = self.main("next")[1]
         self.assert_stop(out, "STOP_BAD_MERGE_REQUEST")
-        self.assertIsNone(sh.load_state(7).get("merge_request"))
+        self.assertTrue(out["enqueue_pending"])  # the PUT reached GitHub
 
     def test_stop_reports_a_pending_request(self):
         for head, pending in ((SHA, True), (OTHER, False)):

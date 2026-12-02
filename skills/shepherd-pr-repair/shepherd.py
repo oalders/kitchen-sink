@@ -512,6 +512,8 @@ def _start_with_pr(n, branch, model, minutes):
             "requeued": None, "wait_first": False, "pending": None, "ended": False, "evidence_dir": None,
             "shown": None, "summary": None, "triage_verdict": None, "triggered": None,
             "disabled_at": (old or {}).get("disabled_at"),  # the last run's dequeue is no ejection either
+            "stacked": (old or {}).get("stacked", False),  # GitHub still refuses auto-merge: enable and hints use merge-async
+            "merge_request": (old or {}).get("merge_request"),  # may still enqueue the PR: followed, not sent again
         },
     )  # fmt: skip
     save_pointer(n, branch)
@@ -610,11 +612,11 @@ def with_status(action, state, snap):
 
 
 def stop_fields(state, snap):
-    request = state.get("merge_request") or {}  # .get: a state saved before this key existed has none
+    queued = bool(snap["queue"]["isInMergeQueue"])
     return {
         "automerge": "on" if snap["pr"]["autoMergeRequest"] else "off",
-        "queued": bool(snap["queue"]["isInMergeQueue"]),
-        "enqueue_pending": request.get("head") == snap["pr"]["headRefOid"] and request.get("status") == "pending",
+        "queued": queued,
+        "enqueue_pending": rules.enqueue_pending(state["merge_request"], snap["pr"]["headRefOid"], queued),
     }
 
 
@@ -1197,7 +1199,7 @@ def ejected_stop(state, snap, removal, paths, method, why):
     elif not paths:
         lines.append("No failed merge_group run log was found: it was likely dequeued by hand or by a conflict.")
     head = snap["pr"]["headRefOid"]
-    if state.get("stacked"):  # GitHub refuses auto-merge for it
+    if state["stacked"]:  # GitHub refuses auto-merge for it
         enqueue = f"gh api -X PUT {merge_async_path(state)} -f sha={head} -f merge_action=merge_queue"
     else:
         enqueue = f"gh pr merge {state['pr']} --auto --{method} --match-head-commit {head}"
@@ -1270,18 +1272,21 @@ def show_and_act(state, snap):
     if decision == "ready":  # the agent runs `gh pr ready`, so the review hook still gates it
         state["pending"] = {"action": "ready", "pr": state["pr"]}
         return dict(state["pending"])
-    if decision == "enable" and not state.get("stacked"):  # with a merge queue this enqueues; a repo without auto-merge fails it (terminal)
+    if decision != "enable":
+        return None
+    if not state["stacked"]:  # with a merge queue this enqueues; a repo without auto-merge fails it (terminal)
         try:
             run(["gh", "pr", "merge", str(state["pr"]), "--auto", f"--{method}", "--match-head-commit", head])
         except GhError as e:
             if not rules.is_stacked_error(e.stderr):
                 raise
-            state.update(stacked=True, automerge="off-by-run")  # never armed, so "not armed, not queued" isn't a turn-off
+            state["stacked"] = True
         else:
             state["automerge"] = "on"
             pr["autoMergeRequest"] = {"enabledBy": {"login": snap["viewer"]}}  # what the watch would read back
-    if decision == "enable" and state.get("stacked"):
-        stacked_enable(state, snap)
+            return None
+    state["automerge"] = "off-by-run"  # never armed, so "not armed, not queued" isn't a turn-off (a new run's too)
+    stacked_enable(state, snap)
     return None
 
 
@@ -1292,8 +1297,10 @@ def merge_async_path(state):
 def stacked_enable(state, snap):
     """Step 4 for a PR with another PR stacked on it: enqueue a green head with merge-async, then follow its result."""
     pr, head = snap["pr"], snap["pr"]["headRefOid"]
-    request = state.get("merge_request")
-    if request and request["head"] == head:  # only this head's: a push cancelled any other
+    request = state["merge_request"]
+    if request and request["head"] == head and request["uuid"] is not None:  # only this head's: a push cancelled any other
+        if not rules.valid_uuid(request["uuid"]):  # it goes into a `gh api` path, and the state file is input too
+            raise Stop("STOP_BAD_MERGE_REQUEST", True, ["The saved merge-async request id is invalid, so the request can't be followed; the PR may still enter the merge queue."])
         cmd = ["api", f"{merge_async_path(state)}/{request['uuid']}"]
         result = gh_json(cmd)
         outcome = rules.merge_request_outcome(result.get("status") if isinstance(result, dict) else None)
@@ -1305,12 +1312,16 @@ def stacked_enable(state, snap):
         return  # the watch waits for the queue entry
     if not rules.stacked_ready(snap["checks"], pr["reviewDecision"]):
         return  # the watch waits for green
+    # Saved before the PUT: a failed, cut-off or unreadable PUT may still have reached GitHub, so a stop reports it
+    # pending. A later pass with no id sends it again; GitHub refuses a duplicate, a stop that still reports it pending.
+    state["merge_request"] = request = {"uuid": None, "head": head, "status": "pending"}
+    save_state(state["pr"], state)
     reply = gh_json(["api", "-X", "PUT", merge_async_path(state), "-f", f"sha={head}", "-f", "merge_action=merge_queue"])
     details = reply.get("details") if isinstance(reply, dict) else None
     uuid = details.get("uuid") if isinstance(details, dict) else None
     if not rules.valid_uuid(uuid):
         raise Stop("STOP_BAD_MERGE_REQUEST", True, ["merge-async returned no valid request id, so the request can't be followed; the PR may still enter the merge queue."])
-    state["merge_request"] = {"uuid": uuid, "head": head, "status": "pending"}
+    request["uuid"] = uuid
     save_state(state["pr"], state)  # before anything can cut this call off: the next pass follows this request, not a second one
 
 

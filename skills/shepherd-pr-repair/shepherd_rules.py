@@ -257,6 +257,11 @@ def merge_request_outcome(status):
     return "wait" if status in ("pending", "enqueued", "merged") else None
 
 
+def enqueue_pending(request, head, queued):
+    """Whether this run's merge-async request for `head` may still put the PR in the merge queue."""
+    return not queued and request is not None and request["head"] == head and request["status"] == "pending"
+
+
 def unconfirmed_declines(body):
     """Lines tagged `(unconfirmed)` between `## Declined findings` and the next heading."""
     found, inside = [], False
