@@ -230,7 +230,8 @@ def branch_patch_id(cwd):
     return None
 
 
-# skills/shepherd-pr-repair/review_scope.py loads this module for complete().
+# skills/shepherd-pr-repair/review_scope.py loads this module for complete(), and
+# hooks/suggest-review-after-commit.py for marker_dir() and branch_patch_id().
 def complete(path):
     """True if the direct marker at path records a full review or a complete chain."""
     try:

@@ -266,8 +266,16 @@ class Since(RepoCase):
         self.change("fix.txt", ["fixed\n"], "review fix")
         self.assertFull(self.since(self.r)[1], "no complete review")
 
-    def test_non_ancestor_since_falls_back(self):
+    def test_reworded_since_is_reviewed(self):
         self.git("commit", "-q", "--amend", "-m", "reworded")
+        _, data = self.since(self.r)
+        self.assertEqual(data["mode"], "reviewed")
+        self.assertEqual(data["since"], self.r)
+        self.assertEqual(data["head"], self.git("rev-parse", "HEAD"))
+
+    def test_non_ancestor_since_falls_back(self):
+        self.git("reset", "-q", "--soft", "HEAD~1")
+        self.edit("amended\n", "amended")
         self.assertFull(self.since(self.r)[1], "not an ancestor")
 
     def test_since_at_head_falls_back(self):
