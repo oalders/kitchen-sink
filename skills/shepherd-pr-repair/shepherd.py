@@ -609,8 +609,13 @@ def with_status(action, state, snap):
     return action
 
 
-def stop_fields(snap):
-    return {"automerge": "on" if snap["pr"]["autoMergeRequest"] else "off", "queued": bool(snap["queue"]["isInMergeQueue"])}
+def stop_fields(state, snap):
+    request = state.get("merge_request") or {}  # .get: a state saved before this key existed has none
+    return {
+        "automerge": "on" if snap["pr"]["autoMergeRequest"] else "off",
+        "queued": bool(snap["queue"]["isInMergeQueue"]),
+        "enqueue_pending": request.get("head") == snap["pr"]["headRefOid"] and request.get("status") == "pending",
+    }
 
 
 def sleep_within(seconds, budget_end):
@@ -678,7 +683,7 @@ def next_loop(state, budget_end):
         return with_status({"action": "next"}, state, snap)
     except Stop as stop:
         if snap is not None and not stop.fields:
-            stop.fields = stop_fields(snap)
+            stop.fields = stop_fields(state, snap)
         if state["summary"]:
             stop.fields["summary"] = state["summary"]
         raise
@@ -1192,7 +1197,11 @@ def ejected_stop(state, snap, removal, paths, method, why):
     elif not paths:
         lines.append("No failed merge_group run log was found: it was likely dequeued by hand or by a conflict.")
     head = snap["pr"]["headRefOid"]
-    lines.append(f"Run `gh pr merge {state['pr']} --auto --{method} --match-head-commit {head}` before /shepherd-pr.")
+    if state.get("stacked"):  # GitHub refuses auto-merge for it
+        enqueue = f"gh api -X PUT {merge_async_path(state)} -f sha={head} -f merge_action=merge_queue"
+    else:
+        enqueue = f"gh pr merge {state['pr']} --auto --{method} --match-head-commit {head}"
+    lines.append(f"Run `{enqueue}` before /shepherd-pr.")
     return Stop("STOP_EJECTED", True, lines)
 
 
@@ -1209,6 +1218,7 @@ def handle_ejection(state, snap, method):
         judged, detail = verdict or judge_logs(paths)
         if judged == "infra" or judged.startswith("match:"):
             state["requeued"] = removal["createdAt"]  # handled; the decide below re-enables auto-merge
+            state["merge_request"] = None  # a stacked PR's request was final once enqueued: send a fresh one
             return None
         if judged == "invalid":
             raise invalid_remediation(detail)
@@ -1260,11 +1270,48 @@ def show_and_act(state, snap):
     if decision == "ready":  # the agent runs `gh pr ready`, so the review hook still gates it
         state["pending"] = {"action": "ready", "pr": state["pr"]}
         return dict(state["pending"])
-    if decision == "enable":  # with a merge queue this enqueues; a repo without auto-merge fails it (terminal)
-        run(["gh", "pr", "merge", str(state["pr"]), "--auto", f"--{method}", "--match-head-commit", head])
-        state["automerge"] = "on"
-        pr["autoMergeRequest"] = {"enabledBy": {"login": snap["viewer"]}}  # what the watch would read back
+    if decision == "enable" and not state.get("stacked"):  # with a merge queue this enqueues; a repo without auto-merge fails it (terminal)
+        try:
+            run(["gh", "pr", "merge", str(state["pr"]), "--auto", f"--{method}", "--match-head-commit", head])
+        except GhError as e:
+            if not rules.is_stacked_error(e.stderr):
+                raise
+            state.update(stacked=True, automerge="off-by-run")  # never armed, so "not armed, not queued" isn't a turn-off
+        else:
+            state["automerge"] = "on"
+            pr["autoMergeRequest"] = {"enabledBy": {"login": snap["viewer"]}}  # what the watch would read back
+    if decision == "enable" and state.get("stacked"):
+        stacked_enable(state, snap)
     return None
+
+
+def merge_async_path(state):
+    return f"repos/{state['owner']}/{state['repo']}/pulls/{state['pr']}/merge-async"
+
+
+def stacked_enable(state, snap):
+    """Step 4 for a PR with another PR stacked on it: enqueue a green head with merge-async, then follow its result."""
+    pr, head = snap["pr"], snap["pr"]["headRefOid"]
+    request = state.get("merge_request")
+    if request and request["head"] == head:  # only this head's: a push cancelled any other
+        cmd = ["api", f"{merge_async_path(state)}/{request['uuid']}"]
+        result = gh_json(cmd)
+        outcome = rules.merge_request_outcome(result.get("status") if isinstance(result, dict) else None)
+        if outcome is None:
+            raise GhError(["gh", *cmd], 0, "merge-async reported a status this script doesn't know; update shepherd")
+        request["status"] = result["status"]  # first: a failed request is no longer pending in the stop's fields
+        if outcome == "failed":
+            raise Stop("STOP_ENQUEUE_FAILED", True, ["GitHub didn't enqueue the PR; its merge request said (untrusted):", fence(json.dumps(result))])
+        return  # the watch waits for the queue entry
+    if not rules.stacked_ready(snap["checks"], pr["reviewDecision"]):
+        return  # the watch waits for green
+    reply = gh_json(["api", "-X", "PUT", merge_async_path(state), "-f", f"sha={head}", "-f", "merge_action=merge_queue"])
+    details = reply.get("details") if isinstance(reply, dict) else None
+    uuid = details.get("uuid") if isinstance(details, dict) else None
+    if not rules.valid_uuid(uuid):
+        raise Stop("STOP_BAD_MERGE_REQUEST", True, ["merge-async returned no valid request id, so the request can't be followed; the PR may still enter the merge queue."])
+    state["merge_request"] = {"uuid": uuid, "head": head, "status": "pending"}
+    save_state(state["pr"], state)  # before anything can cut this call off: the next pass follows this request, not a second one
 
 
 def watch(state, snap, budget_end):
@@ -1610,9 +1657,9 @@ def record_repair_pushed(state, _args):
                 state["wait_first"] = True
                 return {"action": "next"}
     if head == state["pending"]["head"]:  # the skill said it pushed, but GitHub has no new head
-        raise Stop("STOP_NO_NEW_HEAD", True, [f"The PR's head is still {head}; the repair's push didn't land."], stop_fields(snap))
+        raise Stop("STOP_NO_NEW_HEAD", True, [f"The PR's head is still {head}; the repair's push didn't land."], stop_fields(state, snap))
     if head != local:  # never take a SHA from the agent
-        raise Stop("STOP_PUSH_MISMATCH", True, [f"The PR's head {head} is not local HEAD."], stop_fields(snap))
+        raise Stop("STOP_PUSH_MISMATCH", True, [f"The PR's head {head} is not local HEAD."], stop_fields(state, snap))
     adopt(state, head)
     return with_status({"action": "next"}, state, snap)
 
@@ -1632,7 +1679,7 @@ def record_repair_stopped(state, args):
     except Exception:  # noqa: BLE001
         pass
     try:
-        fields = stop_fields(read_pr(state))
+        fields = stop_fields(state, read_pr(state))
     except Exception:  # noqa: BLE001
         pass
     raise Stop("STOP_REPAIR_STOPPED", True, lines, fields)
