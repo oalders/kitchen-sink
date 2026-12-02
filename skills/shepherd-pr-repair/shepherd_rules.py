@@ -26,6 +26,11 @@ def valid_id(s):
     return re.fullmatch(r"[0-9]+", s) is not None
 
 
+def valid_uuid(s):
+    """A merge-async request id; it goes into a `gh api` path."""
+    return isinstance(s, str) and re.fullmatch(r"[0-9a-fA-F]+(-[0-9a-fA-F]+)*", s) is not None
+
+
 def valid_model(s):
     """The model version (e.g. `Opus 5.5`), not the ID: it goes into the public
     `@codex review` footer. Mirrors the trailer check in dot-files `bin/gh`."""
@@ -231,6 +236,32 @@ def decide(pr, checks, automerge):
     return "enable" if pr["autoMergeRequest"] is None else "keep"
 
 
+def is_stacked_error(stderr):
+    """GitHub refuses auto-merge for a PR another PR is stacked on."""
+    return "not supported for stacked pull requests" in stderr.lower()
+
+
+def stacked_ready(checks, review_decision):
+    """Merge-async enqueues at once, without branch rules: only a head whose checks all passed, with no review missing."""
+    return (
+        bool(checks)
+        and all(c["bucket"] in ("pass", "skipping") for c in checks)
+        and review_decision not in REVIEW_BLOCKED
+    )
+
+
+def merge_request_outcome(status):
+    """A merge-async result: "wait" (for the queue, or a MERGED read), "failed", or None for a status this code doesn't know."""
+    if status == "failed":
+        return "failed"
+    return "wait" if status in ("pending", "enqueued", "merged") else None
+
+
+def enqueue_pending(request, head, queued):
+    """Whether this run's merge-async request for `head` may still put the PR in the merge queue."""
+    return not queued and request is not None and request["head"] == head and request["status"] == "pending"
+
+
 def unconfirmed_declines(body):
     """Lines tagged `(unconfirmed)` between `## Declined findings` and the next heading."""
     found, inside = [], False
@@ -281,6 +312,11 @@ def is_permanent_fetch_error(stderr):
 
 def is_resumable_gh_error(cmd, stderr):
     """A failed `gh` is worth waiting out unless repeating it could do harm."""
-    if cmd[:1] != ["gh"] or "--disable-auto" in cmd or cmd[:3] == ["gh", "run", "rerun"]:
+    if (
+        cmd[:1] != ["gh"]
+        or "--disable-auto" in cmd
+        or cmd[:3] == ["gh", "run", "rerun"]
+        or any(a.endswith("/merge-async") for a in cmd)  # the enqueue itself; polling its result stays resumable
+    ):
         return False
     return _RESUMABLE.search(stderr) is not None
