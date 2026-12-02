@@ -503,6 +503,7 @@ def _start_with_pr(n, branch, model, minutes):
     failure = _pr_failure(pr, viewer, repo, branch)
     if failure:
         raise Stop(failure[0], True, [failure[1]])
+    request = (old or {}).get("merge_request")
     save_state(
         n,
         {
@@ -513,7 +514,8 @@ def _start_with_pr(n, branch, model, minutes):
             "shown": None, "summary": None, "triage_verdict": None, "triggered": None,
             "disabled_at": (old or {}).get("disabled_at"),  # the last run's dequeue is no ejection either
             "stacked": (old or {}).get("stacked", False),  # GitHub still refuses auto-merge: enable and hints use merge-async
-            "merge_request": (old or {}).get("merge_request"),  # may still enqueue the PR: followed, not sent again
+            # only a pending request may still enqueue the PR (followed, not sent again); a final one would stop every re-run
+            "merge_request": request if request and request["status"] == "pending" else None,
         },
     )  # fmt: skip
     save_pointer(n, branch)
@@ -789,6 +791,7 @@ def step1_checks(state, snap):
         if not mine:
             raise Stop("STOP_FOREIGN_HEAD", True, [f"Someone else pushed {head}; decide whether to gate it, then re-run /shepherd-pr."])
         adopt(state, head)  # the viewer's or an allowlisted actor's push: the rest of this pass gates it
+    note_enqueued(state, snap)
     armed = pr["autoMergeRequest"] is not None
     if state["automerge"] == "on" and not armed and not queue["isInMergeQueue"]:
         if find_removal(state, snap)[0] is None:
@@ -798,6 +801,14 @@ def step1_checks(state, snap):
     elif state["automerge"] is None:
         state["automerge"] = "off"
     state["gated_head"] = head
+
+
+def note_enqueued(state, snap):
+    """On each read: a queued PR's pending request for its head enqueued it, so a later ejection's stop isn't told it's pending."""
+    request, pr = state["merge_request"], snap["pr"]
+    if snap["queue"]["isInMergeQueue"] and rules.enqueue_pending(request, pr["headRefOid"], False):
+        request["status"] = "enqueued"
+        save_state(state["pr"], state)
 
 
 def own_push(state, snap, head):
@@ -1313,7 +1324,7 @@ def stacked_enable(state, snap):
     if not rules.stacked_ready(snap["checks"], pr["reviewDecision"]):
         return  # the watch waits for green
     # Saved before the PUT: a failed, cut-off or unreadable PUT may still have reached GitHub, so a stop reports it
-    # pending. A later pass with no id sends it again; GitHub refuses a duplicate, a stop that still reports it pending.
+    # pending. A later pass with no id sends it again; until then a stop reports it pending.
     state["merge_request"] = request = {"uuid": None, "head": head, "status": "pending"}
     save_state(state["pr"], state)
     reply = gh_json(["api", "-X", "PUT", merge_async_path(state), "-f", f"sha={head}", "-f", "merge_action=merge_queue"])
@@ -1348,6 +1359,7 @@ def poll(state, snap, budget_end):
     check_deadline(state, snap)
     sleep_within(POLL, budget_end)
     snap.update(reread(state))
+    note_enqueued(state, snap)
     pr, gate = snap["pr"], state.get("codex")
     if (
         pr["state"] == "OPEN" and gate and gate.get("late") and pr["headRefOid"] == state["gated_head"] == gate["head"]

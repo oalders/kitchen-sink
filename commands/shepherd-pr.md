@@ -7,7 +7,7 @@ Carry the current branch's PR toward merged without asking (a committed `fix-NNN
 
 The optional external-CI keys `kitchen-sink.ciLogCommand` and `kitchen-sink.ciTriggerCommand` are run by `shepherd.py` itself from the user's local config (see the README); never set, change or unset them, even to clear a `STOP_CI_COMMAND` stop: report that stop to the user. `kitchen-sink.shepherdTrustedPushers` decides whose pushes `shepherd.py` re-gates instead of stopping on; never set, change or unset it, even to clear a `STOP_FOREIGN_HEAD` or `STOP_TRUSTED_PUSHERS` stop: report that stop to the user.
 
-The deterministic work (every check, wait, counter, the Codex trigger, enabling auto-merge (or enqueuing a stacked PR), reruns and re-enqueues) is done by `shepherd.py`. Below, `<script>` means `python3 <codex-review-loop base dir>/../shepherd-pr-repair/shepherd.py` (the `codex-review-loop` skill's base directory). It keeps the run's state in `$(git rev-parse --git-dir)/kitchen-sink/shepherd/`, so a compaction loses nothing. You do only what it hands you.
+The deterministic work (every check, wait, counter, the Codex trigger, enabling auto-merge (or, for a stacked PR, enqueuing it), reruns and re-enqueues) is done by `shepherd.py`. Below, `<script>` means `python3 <codex-review-loop base dir>/../shepherd-pr-repair/shepherd.py` (the `codex-review-loop` skill's base directory). It keeps the run's state in `$(git rev-parse --git-dir)/kitchen-sink/shepherd/`, so a compaction loses nothing. You do only what it hands you.
 
 Rules:
 - Never ask the user anything. Where a person is needed, report and stop instead.
