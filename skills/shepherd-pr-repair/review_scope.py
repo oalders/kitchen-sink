@@ -20,8 +20,9 @@ Merge-base mode (/code-review-intense-flow, /security-review): prints the
 merge-base of HEAD and the default branch the require-review-before-pr hook
 uses, writes nothing, and exits non-zero when there is none.
 
-The other modes write the scope files to <git-dir>/kitchen-sink/scope/ (per worktree, replaced
-on each run) and prints the path of its scope.json, which carries a `reason`.
+The other modes write their scope files to <git-dir>/kitchen-sink/scope/ (per
+worktree, replaced on each run) and print the path of their scope.json, which
+carries a `reason`.
 """
 
 import argparse
@@ -176,7 +177,11 @@ def main():
             base = base_ref()
             if not base:
                 raise Full("no default-branch ref found")
-            print(git("merge-base", base, "HEAD").strip())
+            try:
+                print(git("merge-base", base, "HEAD").strip())
+            except Full:
+                # Unrelated histories make git exit 1 with empty stderr, so name the refs instead.
+                raise Full(f"no merge-base between {base} and HEAD") from None
         except Full as exc:
             sys.exit(f"review_scope: {exc}")
         return

@@ -33,7 +33,7 @@ Caveat: on a fix-gh-issue `fix-NNN` branch, `/code-review-intense-flow` is alway
 - `incremental`: BASE is its `since`; get HEAD and the merge-base (for that line's `<merge-base SHA>`) as below and carry on with routing and briefs over BASE..HEAD, each brief carrying the `Scope: incremental` line (step 4 template), never filled from issue or PR text.
 - `full`, or no scope: carry on as below.
 
-Check conversation context first. If not available, run as separate Bash calls (not chained) to avoid permission prompts; the first prints the merge-base of HEAD and the default branch the require-review-before-pr hook uses. If it exits non-zero, stop and report its message (or ask the user for a base); never fall back to a hardcoded ref.
+Check conversation context first. If not available, run as separate Bash calls (not chained) to avoid permission prompts; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
