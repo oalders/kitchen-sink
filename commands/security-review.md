@@ -27,9 +27,9 @@ Don't use when:
 
 ### 1. Get Git SHAs
 
-Check conversation context first for recent `git log` output. If not in context, run separately:
+Check conversation context first for recent `git log` output. If not in context, run separately; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 ```bash
-git rev-parse origin/main
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
 
