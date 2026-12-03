@@ -27,9 +27,9 @@ Don't use when:
 
 ### 1. Get Git SHAs
 
-Check conversation context first for recent `git log` output. If not in context, run separately:
+Check conversation context first for recent `git log` output. If not in context, run separately; the first prints the merge-base of HEAD and the default branch the require-review-before-pr hook uses. If it exits non-zero, stop and report its message (or ask the user for a base); never fall back to a hardcoded ref.
 ```bash
-git rev-parse origin/main
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
 

@@ -3,6 +3,7 @@
 
   review_scope.py --old-head SHA --rebased SHA --base REF
   review_scope.py --since SHA
+  review_scope.py --merge-base
 
 Rebase mode (/shepherd-pr): run in the repo after the rebase; SHA is the
 pre-rebase PR head, --rebased the HEAD right after the rebase; `mode` is
@@ -15,7 +16,11 @@ matches a reviewed one (e.g. a squash, reword or clean rebase), so there is
 nothing to review) or `full`. See
 docs/superpowers/specs/2026-11-28-incremental-review-rounds-design.md.
 
-Writes the scope files to <git-dir>/kitchen-sink/scope/ (per worktree, replaced
+Merge-base mode (/code-review-intense-flow, /security-review): prints the
+merge-base of HEAD and the default branch the require-review-before-pr hook
+uses, writes nothing, and exits non-zero when there is none.
+
+The other modes write the scope files to <git-dir>/kitchen-sink/scope/ (per worktree, replaced
 on each run) and prints the path of its scope.json, which carries a `reason`.
 """
 
@@ -29,14 +34,6 @@ import subprocess
 import sys
 
 MAX_LINES = 300  # kept range-diff plus fix diff; past this a full review is as cheap
-# Same order as BASE_REFS in hooks/require-review-before-pr.py, whose patch markers we match.
-BASE_REFS = (
-    "refs/remotes/origin/HEAD",
-    "refs/remotes/origin/main",
-    "refs/remotes/origin/master",
-    "refs/heads/main",
-    "refs/heads/master",
-)
 # A pair header; range-diff indents its body by four spaces, so a diff line can't pass as one.
 PAIR_RE = re.compile(r"^ {0,3}(?:\d+|-):\s+([0-9a-f]+|-+)\s+([=!<>])\s+(?:\d+|-):\s+([0-9a-f]+|-+)\s")
 
@@ -56,10 +53,15 @@ def git(*args, stdin=None):
     return proc.stdout
 
 
+def base_ref():
+    """The hook's base_ref(), but raising Full where a git call fails."""
+    present = set(git("for-each-ref", "--format=%(refname)", *hook.BASE_REFS).split())
+    return next((ref for ref in hook.BASE_REFS if ref in present), None)
+
+
 def patch_id(sha):
     """The hook's branch_patch_id(), for sha instead of HEAD; None where it would be None."""
-    present = set(git("for-each-ref", "--format=%(refname)", *BASE_REFS).split())
-    base = next((ref for ref in BASE_REFS if ref in present), None)
+    base = base_ref()
     if not base:
         return None
     mb = git("merge-base", base, sha).strip()
@@ -71,7 +73,7 @@ def patch_id(sha):
 
 
 def load_hook():
-    """The require-review-before-pr hook as a module, so its marker parser has one source."""
+    """The require-review-before-pr hook as a module, so its marker parser and base refs have one source."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "hooks", "require-review-before-pr.py")
     spec = importlib.util.spec_from_file_location("require_review_before_pr", path)
     mod = importlib.util.module_from_spec(spec)
@@ -79,7 +81,8 @@ def load_hook():
     return mod
 
 
-complete = load_hook().complete
+hook = load_hook()
+complete = hook.complete
 
 
 def reviewed(mdir, sha):
@@ -160,11 +163,23 @@ def since_scope(since, kdir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since")
+    ap.add_argument("--merge-base", action="store_true")
     ap.add_argument("--old-head")
     ap.add_argument("--rebased")
     ap.add_argument("--base")
     args = ap.parse_args()
     rebase = (args.old_head, args.rebased, args.base)
+    if args.merge_base:
+        if args.since is not None or rebase != (None, None, None):
+            ap.error("--merge-base excludes --since, --old-head, --rebased and --base")
+        try:
+            base = base_ref()
+            if not base:
+                raise Full("no default-branch ref found")
+            print(git("merge-base", base, "HEAD").strip())
+        except Full as exc:
+            sys.exit(f"review_scope: {exc}")
+        return
     if args.since is not None and rebase != (None, None, None):
         ap.error("--since excludes --old-head, --rebased and --base")
     if args.since is None and None in rebase:

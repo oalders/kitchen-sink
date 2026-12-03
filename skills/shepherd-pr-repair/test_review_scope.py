@@ -307,5 +307,36 @@ class Since(RepoCase):
         self.assertEqual(self.read(self.marker(head)).split()[2:], ["incremental", self.r, "complete"])
 
 
+class MergeBase(RepoCase):
+    """--merge-base: the review base, from the hook's BASE_REFS."""
+
+    def setUp(self):
+        super().setUp()
+        self.fork = self.git("rev-parse", "main")
+        self.edit("branch\n", "feat")
+
+    def merge_base(self):
+        return subprocess.run([sys.executable, SCRIPT, "--merge-base"], cwd=self.repo,
+                              capture_output=True, text=True)
+
+    def test_non_main_default_branch(self):
+        # Regression (#254): the base was hardcoded to origin/main.
+        self.git("branch", "-m", "main", "master")
+        self.git("checkout", "-q", "master")
+        self.change("other.txt", ["other\n"], "master moves")
+        self.git("checkout", "-q", "fix-123")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/master")
+        proc = self.merge_base()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), self.fork)
+
+    def test_no_base_ref_fails(self):
+        self.git("branch", "-m", "main", "trunk")
+        proc = self.merge_base()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("review_scope: no default-branch ref found", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git", "kitchen-sink", "scope")))
+
+
 if __name__ == "__main__":
     unittest.main()
