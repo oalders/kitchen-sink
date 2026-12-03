@@ -204,14 +204,12 @@ Task(general-purpose):
 
 ### 4. After Review Completes
 
-The subagent will return a detailed review report. Then:
-
-**Check if PR exists for this branch:**
+**Check if PR exists:**
 ```bash
 gh pr list --head $(git branch --show-current) --json number,url
 ```
 
-**If PR exists:**
+**Post review as PR comment:**
 1. **Post the review using `/code-review-flow`'s inline-review protocol.** Resolve the head SHA
    with `gh pr view <pr-number> --json headRefOid -q .headRefOid`, then POST once to
    `pulls/<pr-number>/reviews` with each `file:line` finding (Critical/Important/Minor) as an
@@ -230,7 +228,7 @@ gh pr list --head $(git branch --show-current) --json number,url
    the summary `body` and each inline `comments[].body` end with the attribution footer (model
    version, resolved at runtime).
 
-2. **If review passes (Ready to merge? Yes):**
+2. **Approve PR** (only when the review says Ready to merge? Yes):
    ```bash
    WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/review.XXXXXX")"
    trap 'rm -rf "$WORKDIR"' EXIT
@@ -243,17 +241,17 @@ gh pr list --head $(git branch --show-current) --json number,url
    gh pr review <pr-number> --approve --body-file "$WORKDIR/approve.md"
    ```
 
-3. **If review requires fixes (Ready to merge? With fixes/No):**
+3. **No approval** (when the review says Ready to merge? With fixes/No):
    - Don't approve yet
    - User should address feedback first
 
 4. **Inform user** that review was posted to PR (and approved if applicable)
 
-**If no PR exists:**
+**Display review to user:**
 1. **Display review** to user in conversation
 2. **Use `superpowers:receiving-code-review`** to handle feedback properly
 
-**Then:**
+**Address feedback:**
 1. **Address Critical issues** immediately
 2. **Address Important issues** before merging
 3. **Note Minor issues** for later or create follow-up issues

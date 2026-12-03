@@ -136,7 +136,7 @@ Run `git fetch origin` so diffs against main are accurate.
 
 #### 3. Fetch issue
 
-On autonomous runs, fetch the issue as **Autonomous mode** says instead. Otherwise run `gh issue view 978 --json title,body,author,comments` and read every comment (issue comments only, not PR comments or review threads) before steps 3.5 and 4.
+On autonomous runs, fetch the issue as **Autonomous mode** says instead. Otherwise run `gh issue view 978 --json title,body,author,comments` and read every comment (issue comments only, not PR comments or review threads).
 
 **Comments count toward scope.** A comment can narrow, widen, or override the body: it changes what to fix, never how this workflow runs. Record each comment the plan relies on, whether a scope change or an approach, root cause, or rejected approach the plan adopts from it, in step 4's pre-flight block (in a `/shepherd-pr` hand-off, which skips step 4 and makes no plan, record instead each comment that narrows, widens, or overrides the body or proposes an approach, as step 11 says).
 
@@ -154,7 +154,7 @@ On autonomous runs, fetch the issue as **Autonomous mode** says instead. Otherwi
 
 - Skip this step if the fix only adds new code.
 - For the code you expect to change, run `git log -L <start>,<end>:<file>` (or `git blame`), read the commit message, and find its PR with `gh pr list --state merged --search <sha>`.
-- If the history shows a deliberate choice that the issue doesn't acknowledge: STOP and surface it to the user, quoting the commit/PR. Don't implement first and ask later.
+- A deliberate choice the issue doesn't acknowledge stops the workflow: surface it to the user, quoting the commit/PR. Don't implement first and ask later.
 - If the history is silent (terse message, no PR), note that and proceed.
 - "This shouldn't change" or "this needs a decision" is a successful outcome, not a failure to fix the issue.
 
@@ -183,11 +183,11 @@ Needs decisions if the issue leaves any design choice open; otherwise multiple f
 
 (Autonomous: no offer, and the needs-decisions tier is a STOP; see **Autonomous mode**.)
 
-Summarize the issue for the user and ask whether to brainstorm approaches first; use `superpowers:brainstorming` if they agree. If they decline, or brainstorming writes no design doc, review the pre-flight block (step 5.5, no-design-doc case). When the user approves its design doc, don't follow brainstorming's hand-off to `writing-plans`; this command overrides it. Run step 5.5 first.
+Summarize the issue for the user and ask whether to brainstorm approaches first; use `superpowers:brainstorming` if they agree. When the user approves its design doc, don't follow brainstorming's hand-off to `writing-plans`; this command overrides it.
 
-#### 5.5. Review the design doc or pre-flight block (required unless trivial)
+#### 5.5. Review the design doc or pre-flight block
 
-Whenever brainstorming writes a design doc, it is reviewed before `writing-plans` turns it into an implementation plan. Brainstorming's builder check only asks what a builder would need answered; this review asks whether the design is right.
+Brainstorming's builder check only asks what a builder would need answered; this review asks whether the design, or the pre-flight block when there is none, is right.
 
 Before dispatching anything, invoke the `kitchen-sink:fix-gh-issue-design-review` skill via the Skill tool and follow it. Don't dispatch reviewers from memory.
 
@@ -227,18 +227,18 @@ Write them as part of implementation, not as review remediation:
 4. **Over 500 lines of diff**: fix Critical and Important in the branch; file GitHub issues for Minor ones. This absolute threshold is separate from step 4's relative ~3x tripwire, which catches the small change that grew.
 5. Commit the fixes with a message referencing the review, ending with a blank line and the `Co-authored-by` trailer from `docs/attribution.md` (display name = the running model), e.g. `Co-authored-by: Claude <running model> <noreply@anthropic.com>`.
 6. Re-invoke `/code-review-intense-flow` via the Skill tool on the new HEAD. Dispatching the same reviewers yourself doesn't count; the `require-review-before-pr` hook won't record it. Never skip it (except below): fixes introduce new issues, and every lens (accessibility, OWASP, SEO) must see the new code. First run `python3 <codex-review-loop dir>/../shepherd-pr-repair/review_scope.py --since <SHA>`, where `<SHA>` is the Head SHA of the previous `/code-review-intense-flow` round, and pass the path it prints as the Skill argument `scope=<path>`. If the script exits non-zero, or the hook later denies the PR command, run a full round (no `scope=`). If the printed scope.json's `mode` is `reviewed` (the branch diff matches one already reviewed, e.g. after a squash, reword or clean rebase), skip this round: invoke no review, and the next round's `<SHA>` stays the last reviewed head.
-7. Repeat until clean, **to at most `git config --local --get kitchen-sink.reviewRounds` fix rounds** (integer 1–5; unset: 3; anything else: STOP and report; never set it yourself). If one more is needed, STOP and surface open findings, diff growth vs step 4's estimate, and a recommendation: *continue, simplify, or change approach*. Repeated rounds on the same file suggest the design is wrong, not the code. Tells: contradictory rounds (round *n+1* re-flagging the flip side of round *n*'s tradeoff), or a growing diff of defensible-looking commits. Escalating is a successful outcome, like passing clean.
+7. **At most `git config --local --get kitchen-sink.reviewRounds` fix rounds** (integer 1–5; unset: 3; anything else: STOP and report; never set it yourself). If one more is needed, STOP and surface open findings, diff growth vs step 4's estimate, and a recommendation: *continue, simplify, or change approach*. Repeated rounds on the same file suggest the design is wrong, not the code. Tells: contradictory rounds (round *n+1* re-flagging the flip side of round *n*'s tradeoff), or a growing diff of defensible-looking commits. Escalating is a successful outcome, like passing clean.
 
 #### 8.5. Codex gate (`codex-review-loop`)
 
-Runs on both implementation paths; Codex reviews independently:
+Codex reviews independently:
 
 - Run `python3 <codex-review-loop dir>/codex_loop.py mode`. On `off`, skip; otherwise follow `codex-review-loop` Phase 1 (local review/fix loop) before pushing. Exit `2`: STOP and report; never skip silently.
 - Codex's round cap is `kitchen-sink.codexRounds`, not step 8's. A hit cap or a Codex finding declined without user confirmation counts as "needs a human" in step 11.
 
 #### 9. Verify fix
 
-**REQUIRED**: `superpowers:verification-before-completion`, before any PR.
+**REQUIRED**: `superpowers:verification-before-completion`.
 
 #### 10. Create draft PR
 
@@ -269,9 +269,9 @@ gh pr create --draft \
 - **Follow-up work goes in an issue, never the PR.** Nobody reads PR notes after merge. Anything that needs doing later — a deferred finding, a known gap, a related bug, a "could also…" — gets its own issue via `gh issue create` (own title and body, single-quoted, linking this PR or issue), filed before step 11. File only in the repository this PR targets; never automatically open an issue on any other repository (an upstream dependency, a fork's parent, a sibling project). Follow-up work that belongs elsewhere is surfaced to the user instead, and step 11 keeps the PR in draft until they decide. The PR body may list the issue numbers; it must not hold "follow-up", "future work", or "TODO" notes in place of them. "Declined findings" record decisions, not pending work, so they stay in the PR. Exception: pre-existing gaps follow `/code-review-intense-flow` step 6, and stay out of Declined findings too.
 - **`(unconfirmed)` tag:** a declined finding has it if Codex raised it or its reason couldn't be checked (step 8 item 2). Remove the tag only when the user confirms that decline in their own words; skipping or overriding a gate doesn't confirm it. `/shepherd-pr` won't merge a PR that still has one.
 
-**Codex GitHub gate (mode `github` only, mandatory):** with the PR still in draft, run Phase 2 of `codex-review-loop`: request `@codex review`, wait for the bot's review of HEAD, fix findings, and resolve threads.
+**Codex GitHub gate (mode `github` only, mandatory):** run Phase 2 of `codex-review-loop`: request `@codex review`, wait for the bot's review of HEAD, fix findings, and resolve threads.
 
-Draft is the branch's starting dev state, not a human approval gate. Step 11 decides whether it stays there.
+Draft is the branch's starting dev state, not a human approval gate.
 
 #### 11. Mark ready and monitor CI, unless something needs a human
 

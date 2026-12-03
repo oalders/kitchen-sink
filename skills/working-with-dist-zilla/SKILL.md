@@ -183,7 +183,7 @@ git log --use-mailmap --format='%aN <%aE>' | sort -u
 
 ## 9. Verification: `dzil test --release --author`
 
-Always run author + release tests before committing `dist.ini` changes:
+Always run author + release tests on `dist.ini` changes:
 
 ```bash
 dzil test --release --author
