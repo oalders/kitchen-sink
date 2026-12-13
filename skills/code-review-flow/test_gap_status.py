@@ -48,8 +48,10 @@ class GapStatusTest(unittest.TestCase):
                          {"status": "previously-closed", "issues": [3]})
 
     def test_no_match_is_untracked(self):
-        f = self.results((7, "OPEN"))
-        self.assertEqual(self.status([], f), {"status": "untracked", "issues": []})
+        for f in (self.results((7, "OPEN")), self.results()):
+            with self.subTest(f=f):
+                self.assertEqual(self.status([], f),
+                                 {"status": "untracked", "issues": []})
 
     def test_match_not_in_results_rejected(self):
         proc = self.run_script([99], self.results((7, "OPEN")))
@@ -57,10 +59,17 @@ class GapStatusTest(unittest.TestCase):
         self.assertEqual(proc.stdout, "")
 
     def test_invalid_results_rejected(self):
-        path = os.path.join(self.tmp, "bad.json")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("HTTP 502")
-        self.assertEqual(self.run_script([], path).returncode, 2)
+        for name, text in [("missing", None), ("http", "HTTP 502"), ("dict", "{}"),
+                           ("no-state", '[{"number": 1}]'),
+                           ("bad-state", '[{"number": 1, "state": "weird"}]')]:
+            with self.subTest(name=name):
+                path = os.path.join(self.tmp, f"{name}.json")
+                if text is not None:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                proc = self.run_script([], path)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
 
     def test_dedupes_across_files(self):
         a = self.results((7, "OPEN"))

@@ -7,7 +7,8 @@ Each FILE holds one `gh issue list --json number,title,state` array. Each
 --match names an issue the caller judged to cover the gap; it must appear in
 the results. Prints {"status": ..., "issues": [N, ...]}: `tracked` citing the
 open matches if any is open, else `previously-closed` citing the closed ones,
-else `untracked`. Exits 2 on an unreadable file or an unknown --match.
+else `untracked`. Exits 2 on an unreadable file, a state other than OPEN or
+CLOSED, or an unknown --match.
 """
 
 import argparse
@@ -25,7 +26,12 @@ def main():
     for path in args.files:
         try:
             with open(path, encoding="utf-8") as f:
-                for issue in json.load(f):
+                issues = json.load(f)
+                if not isinstance(issues, list):
+                    raise TypeError(type(issues))
+                for issue in issues:
+                    if issue["state"] not in ("OPEN", "CLOSED"):
+                        raise ValueError(issue["state"])
                     states[int(issue["number"])] = issue["state"]
         except (OSError, ValueError, TypeError, KeyError):
             print("gap_status: unreadable search results", file=sys.stderr)
