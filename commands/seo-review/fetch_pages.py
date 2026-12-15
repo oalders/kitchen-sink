@@ -2,7 +2,8 @@
 """Fetch a site's rendered pages for /seo-review, without a shell in the loop.
 
 Usage:
-  fetch_pages.py --site URL --out DIR --paths FILE [--site-files] [--timeout SECONDS]
+  fetch_pages.py --site URL --out DIR --paths FILE [--site-files]
+                 [--timeout SECONDS] [--user-agent NAME]
 
 --site URL     the origin to fetch from: `http://` or `https://`, a host, an
                optional port, and nothing else (no user, path, query).
@@ -11,16 +12,18 @@ Usage:
                Write it with a file tool, so a path taken from a diff never
                passes through a shell.
 --site-files   also fetch /robots.txt and /sitemap.xml.
---timeout N    seconds allowed for one fetch, redirects included (default
-               20). A read that stalls is cut off by the same limit, so a
-               fetch can run to twice this.
+--timeout N    seconds allowed for one whole fetch: connection, headers,
+               redirects and body (default 20).
+--user-agent NAME
+               fetch as one of the crawlers in AGENTS below (`GPTBot`,
+               `ClaudeBot`, `PerplexityBot`) instead of as this script.
 
 A path is fetched only if it is `/` followed by letters, digits and
 `. _ ~ % / -`, with no empty, `.` or `..` segment, percent-encoded or not; so
 it carries no query, no host and nothing a shell or a URL parser reads
-specially. A redirect is
-followed only to the same scheme, host and port, at most 5 times. A response
-over 5 MB, or one that is not a 2xx, is not saved.
+specially. A redirect is followed only to the same scheme, host and port, at
+most 5 times, and the body sent with it is not read. A response over 5 MB, or
+one that is not a 2xx, is not saved.
 
 Pages are saved as `page-NNN.html`, numbered by position in the list, never
 named from the path. Two files describe the result:
@@ -31,8 +34,8 @@ named from the path. Two files describe the result:
                  `redirected` is true when the saved page is the one the
                  path redirects to. `path` is null for a path that was
                  refused, so the refused text is never repeated; a failed
-                 --site-files fetch has a null `index`. `reason` is one of REASONS below, or
-                 `http-NNN`.
+                 --site-files fetch has a null `index`. `reason` is one of
+                 REASONS below, or `http-NNN`.
   inputs.json    the saved files as `html`, `robots` and `sitemap` lists, in
                  the form `check_seo.py --inputs` reads.
 
@@ -47,6 +50,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import sys
 import time
 import urllib.error
@@ -60,6 +64,12 @@ PATH = re.compile(r"^/[A-Za-z0-9._~%/-]*$")
 SITE_FILES = (("robots", "/robots.txt", "robots.txt"), ("sitemap", "/sitemap.xml", "sitemap.xml"))
 REASONS = ("invalid-path", "redirect-off-site", "too-many-redirects", "too-large", "timeout", "error")
 DEFAULT_PORTS = {"http": 80, "https": 443}
+AGENTS = {
+    "default": "seo-review-fetch",
+    "GPTBot": "GPTBot/1.2 (+https://openai.com/gptbot)",
+    "ClaudeBot": "ClaudeBot/1.0 (+claudebot@anthropic.com)",
+    "PerplexityBot": "PerplexityBot/1.0 (+https://perplexity.ai/perplexitybot)",
+}
 
 
 class Refused(Exception):
@@ -112,6 +122,7 @@ class SameOrigin(urllib.request.HTTPRedirectHandler):
         self.site, self.deadline = origin(site), deadline
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()  # urllib would otherwise read the whole 3xx body, however large or slow
         if origin(newurl) != self.site:
             raise Refused("redirect-off-site")
         if time.monotonic() > self.deadline:
@@ -119,11 +130,30 @@ class SameOrigin(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(site, path, timeout):
+def out_of_time(signum, frame):
+    raise Refused("timeout")
+
+
+def fetch(site, path, timeout, agent="default"):
     """Return (status, body, redirected) for a 2xx response; raise Refused otherwise."""
+    # The socket timeout bounds one recv, and the status line, the headers and
+    # chunk sizes are read over many; the alarm bounds the fetch as a whole.
+    alarm = hasattr(signal, "setitimer")
+    if alarm:
+        previous = signal.signal(signal.SIGALRM, out_of_time)
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+    try:
+        return fetch_within(site, path, timeout, agent)
+    finally:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+
+def fetch_within(site, path, timeout, agent):
     deadline = time.monotonic() + timeout
     opener = urllib.request.build_opener(SameOrigin(site, deadline))
-    request = urllib.request.Request(site + path, headers={"User-Agent": "seo-review-fetch"})
+    request = urllib.request.Request(site + path, headers={"User-Agent": AGENTS[agent]})
     try:
         with opener.open(request, timeout=timeout) as response:
             chunks, size = [], 0
@@ -185,7 +215,7 @@ def run(args):
                 failed.append({"index": index, "path": None, "reason": "invalid-path"})
                 continue
             try:
-                status, body, redirected = fetch(site, path, args.timeout)
+                status, body, redirected = fetch(site, path, args.timeout, args.user_agent)
             except Refused as refused:
                 failed.append({"index": index, "path": path, "reason": str(refused)})
                 continue
@@ -195,7 +225,7 @@ def run(args):
         if args.site_files:
             for key, path, name in SITE_FILES:
                 try:
-                    _, body, _ = fetch(site, path, args.timeout)
+                    _, body, _ = fetch(site, path, args.timeout, args.user_agent)
                 except Refused as refused:
                     failed.append({"index": None, "path": path, "reason": str(refused)})
                     continue
@@ -218,6 +248,7 @@ def main(argv=None):
     parser.add_argument("--paths", required=True, metavar="FILE")
     parser.add_argument("--site-files", action="store_true")
     parser.add_argument("--timeout", type=float, default=20.0, metavar="SECONDS")
+    parser.add_argument("--user-agent", choices=sorted(AGENTS), default="default", metavar="NAME")
     return run(parser.parse_args(argv))
 
 

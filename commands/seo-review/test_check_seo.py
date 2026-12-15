@@ -744,7 +744,8 @@ class TestInputsFile(Case):
         marker = os.path.join(self.dir, "ran")
         code, verdict, _ = self.inputs({"url": [f"/a$(touch {marker})", "/b; touch " + marker]})
         self.assertEqual(code, 1)
-        self.assertEqual({f["code"] for f in verdict["findings"]}, {"slug-chars"})
+        # The temp directory's own name is part of the slug, so other slug codes may join.
+        self.assertIn("slug-chars", {f["code"] for f in verdict["findings"]})
         self.assertFalse(os.path.exists(marker))
 
     def test_malformed_files_are_refused(self):

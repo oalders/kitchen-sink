@@ -43,8 +43,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def drip(self, data):
+        with contextlib.suppress(OSError):
+            for byte in data:
+                self.wfile.write(bytes([byte]))
+                self.wfile.flush()
+                time.sleep(0.1)
+
     def do_GET(self):
         self.server.seen.append(self.path)
+        self.server.agents.append(self.headers.get("User-Agent"))
         if self.path in ("/", "/ok", "/blog/a-post", "/a/b", "/a_b"):
             self.reply(200, PAGE)
         elif self.path == "/robots.txt" and self.no_robots:
@@ -55,11 +63,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", "1000")
             self.end_headers()
+            self.drip(b"x" * 40)
+        elif self.path == "/drip-headers":
+            self.drip(b"HTTP/1.0 200 OK\r\nX-Padding: " + b"x" * 40)
+        elif self.path == "/drip-chunks":
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.drip(b"0" * 40)
+        elif self.path == "/moved-with-slow-body":
+            self.send_response(301)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.drip(b"x" * 40)
+        elif self.path == "/moved-with-big-body":
+            self.server.sent = 0
+            self.send_response(301)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", str(64 * 1024 * 1024))
+            self.end_headers()
             with contextlib.suppress(OSError):
-                for _ in range(40):
-                    self.wfile.write(b"x")
-                    self.wfile.flush()
-                    time.sleep(0.1)
+                for _ in range(1024):
+                    self.wfile.write(b"x" * 65536)
+                    self.server.sent += 65536
         elif self.path == "/robots.txt":
             self.reply(200, b"User-agent: *\nAllow: /\n")
         elif self.path == "/sitemap.xml":
@@ -83,7 +110,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def serve():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.seen = []
+    server.seen, server.agents, server.sent = [], [], 0
     server.handle_error = lambda *args: None  # a client that timed out hangs up
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -107,6 +134,7 @@ class Case(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         self.out = os.path.join(self.dir, "pages")
         self.server.seen.clear()
+        self.server.agents.clear()
         self.elsewhere.seen.clear()
         # A proxy in the environment must not sit between the test and its server.
         env = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"})
@@ -187,6 +215,36 @@ class TestFetch(Case):
         _, manifest, _ = self.fetch(["/drip"], "--timeout", "0.5")
         self.assertEqual(self.reasons(manifest), [("/drip", "timeout")])
         self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_slow_headers_and_chunk_sizes_are_cut_off_at_the_timeout(self):
+        for path in ("/drip-headers", "/drip-chunks"):
+            with self.subTest(path=path):
+                started = time.monotonic()
+                _, manifest, _ = self.fetch([path], "--timeout", "0.5")
+                self.assertEqual(self.reasons(manifest), [(path, "timeout")])
+                self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_slow_redirect_body_is_not_waited_for(self):
+        started = time.monotonic()
+        code, manifest, _ = self.fetch(["/moved-with-slow-body"], "--timeout", "3")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.saved("page-000.html"), PAGE)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_big_redirect_body_is_not_read(self):
+        code, manifest, _ = self.fetch(["/moved-with-big-body"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.saved("page-000.html"), PAGE)
+        time.sleep(0.3)  # let the server's write fail on the closed connection
+        self.assertLess(self.server.sent, fetch_pages.MAX_BYTES * 4)
+
+    def test_user_agent_is_one_of_the_named_crawlers(self):
+        self.fetch(["/ok"])
+        self.fetch(["/ok"], "--user-agent", "GPTBot")
+        self.assertEqual(self.server.agents, ["seo-review-fetch", fetch_pages.AGENTS["GPTBot"]])
+        with self.assertRaises(SystemExit):
+            self.fetch(["/ok"], "--user-agent", "Mozilla/5.0 $(id)")
+        self.assertEqual(len(self.server.seen), 2)
 
     def test_3xx_that_is_not_a_redirect_keeps_its_status(self):
         _, manifest, _ = self.fetch(["/not-modified"])
