@@ -43,7 +43,7 @@ claude plugin marketplace add oalders/kitchen-sink &&
 | **/request-review** | Get code review feedback without permission prompts stalling the workflow |
 | **/responsive-audit** | Drives Playwright MCP to load live URLs at 320/375/768/1280 and report responsive breakage (overflow, occluded controls, tiny touch targets/text) static review can't see |
 | **/security-review** | OWASP-based security review catching session fixation, PII logging, and timing attacks |
-| **/seo-review** | SEO review for meta tags, structured data, Open Graph, headings, and crawlability |
+| **/seo-review** | SEO review for slugs and redirects, meta tags, structured data, Open Graph, headings, and crawlability |
 | **/test-value-review** | Flags tests that pad the count without proving behavior—config files parsed and asserted against themselves, regex-on-HTML, source-scraping, mock-only assertions |
 
 **GitHub issues & PRs**
@@ -233,10 +233,11 @@ SEO-focused review for changes affecting search visibility and social sharing:
 - Meta tags (unique titles, descriptions, robots directives)
 - Open Graph and Twitter Card completeness (`og:image` dimensions, canonical `og:url`)
 - Heading hierarchy (single `<h1>`, logical h1→h6 order)
-- URL structure, internal linking, and canonical URLs
+- Slugs (format, descriptiveness, redirects for renamed or removed URLs), internal linking, and canonical URLs
 - Structured data (JSON-LD schema type, required properties, valid JSON)
 - Crawlability (sitemap entries, `robots.txt`, server-rendered content)
-- Spawns `general-purpose` with a systematic SEO checklist
+- Reviews a diff, or audits a live site from fetched pages
+- Spawns `general-purpose`
 - Run alongside `/geo-review` for full search + answer-engine coverage
 
 #### /test-value-review

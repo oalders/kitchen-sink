@@ -29,3 +29,5 @@ jobs:
       - run: python3 skills/pin-gh-actions/test_uses_pinned.py
       - run: python3 skills/least-privilege-gh-actions/test_least_privilege.py
       - run: python3 skills/least-privilege-gh-actions/test_check_workflow.py
+      - run: python3 commands/seo-review/test_check_seo.py
+      - run: python3 commands/seo-review/test_fetch_pages.py
