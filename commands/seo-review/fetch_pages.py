@@ -11,11 +11,14 @@ Usage:
                Write it with a file tool, so a path taken from a diff never
                passes through a shell.
 --site-files   also fetch /robots.txt and /sitemap.xml.
---timeout N    seconds allowed for one fetch, redirects included (default 20).
+--timeout N    seconds allowed for one fetch, redirects included (default
+               20). A read that stalls is cut off by the same limit, so a
+               fetch can run to twice this.
 
 A path is fetched only if it is `/` followed by letters, digits and
-`. _ ~ % / -`, with no empty, `.` or `..` segment; so it carries no query, no
-host and nothing a shell or a URL parser reads specially. A redirect is
+`. _ ~ % / -`, with no empty, `.` or `..` segment, percent-encoded or not; so
+it carries no query, no host and nothing a shell or a URL parser reads
+specially. A redirect is
 followed only to the same scheme, host and port, at most 5 times. A response
 over 5 MB, or one that is not a 2xx, is not saved.
 
@@ -23,10 +26,12 @@ Pages are saved as `page-NNN.html`, numbered by position in the list, never
 named from the path. Two files describe the result:
 
   manifest.json  {"site": URL,
-                  "pages": [{"path", "file", "status"}, ...],
+                  "pages": [{"path", "file", "status", "redirected"}, ...],
                   "failed": [{"index", "path", "reason"}, ...]}
-                 `path` is null for a path that was refused, so the refused
-                 text is never repeated. `reason` is one of REASONS below, or
+                 `redirected` is true when the saved page is the one the
+                 path redirects to. `path` is null for a path that was
+                 refused, so the refused text is never repeated; a failed
+                 --site-files fetch has a null `index`. `reason` is one of REASONS below, or
                  `http-NNN`.
   inputs.json    the saved files as `html`, `robots` and `sitemap` lists, in
                  the form `check_seo.py --inputs` reads.
@@ -38,6 +43,7 @@ arguments are unusable or a file can't be read or written.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -61,11 +67,13 @@ class Refused(Exception):
 
 
 def valid_path(path):
-    if not isinstance(path, str) or not PATH.match(path):
+    if not isinstance(path, str) or not PATH.fullmatch(path):
         return False
-    segments = path.split("/")[1:]
+    segments = [urllib.parse.unquote(seg) for seg in path.split("/")[1:]]
     middle = segments[:-1] if segments[-1] == "" else segments
-    return path == "/" or all(seg not in ("", ".", "..") for seg in middle)
+    return path == "/" or all(
+        seg not in ("", ".", "..") and "/" not in seg and "\\" not in seg for seg in middle
+    )
 
 
 def origin(url):
@@ -82,6 +90,8 @@ def origin(url):
 
 def parse_site(url):
     """Return the site as `scheme://host[:port]`, or None if it is more than that."""
+    if not re.fullmatch(r"[A-Za-z0-9.\-\[\]:/]+", url):  # urlsplit drops stray whitespace
+        return None
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
@@ -90,7 +100,7 @@ def parse_site(url):
         return None
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         return None
-    if not re.match(r"^[A-Za-z0-9.\-\[\]:]+$", parts.netloc):
+    if not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", parts.netloc):
         return None
     return f"{parts.scheme}://{parts.netloc}"
 
@@ -98,36 +108,38 @@ def parse_site(url):
 class SameOrigin(urllib.request.HTTPRedirectHandler):
     max_redirections = MAX_REDIRECTS
 
-    def __init__(self, site):
-        self.site = origin(site)
+    def __init__(self, site, deadline):
+        self.site, self.deadline = origin(site), deadline
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if origin(newurl) != self.site:
             raise Refused("redirect-off-site")
+        if time.monotonic() > self.deadline:
+            raise Refused("timeout")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def fetch(site, path, timeout):
-    """Return (status, body) for a 2xx response; raise Refused otherwise."""
-    opener = urllib.request.build_opener(SameOrigin(site))
-    request = urllib.request.Request(site + path, headers={"User-Agent": "seo-review-fetch"})
+    """Return (status, body, redirected) for a 2xx response; raise Refused otherwise."""
     deadline = time.monotonic() + timeout
+    opener = urllib.request.build_opener(SameOrigin(site, deadline))
+    request = urllib.request.Request(site + path, headers={"User-Agent": "seo-review-fetch"})
     try:
         with opener.open(request, timeout=timeout) as response:
             chunks, size = [], 0
             while True:
                 if time.monotonic() > deadline:
                     raise Refused("timeout")
-                chunk = response.read(65536)
+                chunk = response.read1(65536)  # returns after one recv, so the deadline is seen
                 if not chunk:
                     break
                 size += len(chunk)
                 if size > MAX_BYTES:
                     raise Refused("too-large")
                 chunks.append(chunk)
-            return response.status, b"".join(chunks)
+            return response.status, b"".join(chunks), response.url != site + path
     except urllib.error.HTTPError as error:
-        if 300 <= error.code < 400:
+        if SameOrigin.inf_msg in str(error.reason):
             raise Refused("too-many-redirects") from None
         raise Refused(f"http-{error.code}") from None
     except TimeoutError:
@@ -136,7 +148,7 @@ def fetch(site, path, timeout):
         if isinstance(error.reason, TimeoutError):
             raise Refused("timeout") from None
         raise Refused("error") from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         raise Refused("error") from None
 
 
@@ -173,17 +185,17 @@ def run(args):
                 failed.append({"index": index, "path": None, "reason": "invalid-path"})
                 continue
             try:
-                status, body = fetch(site, path, args.timeout)
+                status, body, redirected = fetch(site, path, args.timeout)
             except Refused as refused:
                 failed.append({"index": index, "path": path, "reason": str(refused)})
                 continue
             file = save(args.out, f"page-{index:03d}.html", body)
-            pages.append({"path": path, "file": file, "status": status})
+            pages.append({"path": path, "file": file, "status": status, "redirected": redirected})
             inputs["html"].append(file)
         if args.site_files:
             for key, path, name in SITE_FILES:
                 try:
-                    _, body = fetch(site, path, args.timeout)
+                    _, body, _ = fetch(site, path, args.timeout)
                 except Refused as refused:
                     failed.append({"index": None, "path": path, "reason": str(refused)})
                     continue

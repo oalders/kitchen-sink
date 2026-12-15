@@ -66,35 +66,33 @@ git diff --stat BASE_SHA..HEAD_SHA
 
 Site mode needs *rendered output*, not source. Several high-impact defects (geo-personalized content, relative `og:image`, template syntax leaking as literal text, per-crawler divergence) exist only in what a bot actually receives.
 
-**Fetch a fixed key-page set.** At minimum: homepage, About, Contact, one representative content page, and any pricing/product page.
+**Fetch a fixed key-page set.** At minimum: homepage, About, Contact, one representative content page, and any pricing/product page. With the Write tool, write their URL paths as a JSON list, homepage first (`["/", "/about", "/contact", "/pricing"]`), to a new file under the session scratchpad (else `$TMPDIR`), then fetch into a new directory beside it with `/seo-review`'s fetcher:
 
 ```bash
-SITE="https://example.com"
-mkdir -p "${TMPDIR:-/tmp}/geo-corpus"
-CORPUS="${TMPDIR:-/tmp}/geo-corpus"
-
-for path in "/" "/about" "/contact" "/pricing"; do
-  slug=$(echo "$path" | tr '/' '_')
-  curl -sSL "$SITE$path" -o "$CORPUS/default$slug.html"
-done
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/fetch_pages.py \
+  --site "https://example.com" --out CORPUS_DIR --paths PATHS_FILE
 ```
+
+A path goes in the paths file only, never on a command line. Pages land as `page-NNN.html` in list order, so the homepage is `page-000.html`; `CORPUS_DIR/manifest.json` gives each file's path. Exit 1 means some paths were not saved: the manifest lists them under `failed`, so report them as not fetched. On exit 2, report the stderr line and stop site mode.
 
 **Fetch again as AI crawlers and diff.** Divergence between these is a finding, not a curiosity — it means each engine ingests a different version of the entity.
 
 ```bash
+SITE="https://example.com"
+CORPUS="CORPUS_DIR"
 for ua in "GPTBot/1.2 (+https://openai.com/gptbot)" \
           "ClaudeBot/1.0 (+claudebot@anthropic.com)" \
           "PerplexityBot/1.0 (+https://perplexity.ai/perplexitybot)"; do
-  curl -sSL -A "$ua" "$SITE/" -o "$CORPUS/$(echo "$ua" | cut -d/ -f1).html"
+  curl -sSL --fail --max-time 30 --max-filesize 5000000 -A "$ua" "$SITE/" -o "$CORPUS/$(echo "$ua" | cut -d/ -f1).html"
 done
 
-diff "$CORPUS/default_.html" "$CORPUS/GPTBot.html" || true
+diff "$CORPUS/page-000.html" "$CORPUS/GPTBot.html" || true
 ```
 
 **Extract the structured data separately**, since most HTML-to-text extractors silently drop `<script>` blocks:
 
 ```bash
-for f in "$CORPUS"/*.html; do
+for f in "CORPUS_DIR"/*.html; do
   echo "=== $f"
   python3 -c "
 import sys, re, json
@@ -108,11 +106,13 @@ for m in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', htm
 done
 ```
 
-**Run the mechanical checks** on the default-UA pages. `/seo-review`'s script decides JSON-LD validity, canonical presence and form, and absolute social URLs; the `CODES` table at its top names the rest. Exit 1 means findings, not failure; on exit 2 (no page was fetched, or one can't be read), report the stderr line and carry on.
+**Run the mechanical checks** on the default-UA pages. `/seo-review`'s script decides JSON-LD validity, canonical presence and form, and absolute social URLs. Exit 1 means findings, not failure; on exit 2, report the stderr line and carry on.
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py --html-glob "$CORPUS/default*.html"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py --inputs CORPUS_DIR/inputs.json
 ```
+
+Give the reviewer only the `jsonld-*`, `canonical-*`, `og-relative-url` and `noindex` findings; the rest belong to `/seo-review`.
 
 **Flag if the site is geo-personalized.** If the homepage varies by requesting IP, crawler-facing content is non-deterministic across crawls. Note it explicitly — it undermines every other entity signal on the page.
 
@@ -152,8 +152,9 @@ Task(general-purpose):
 
       python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py --inputs YOUR_FILE
 
-    Relay the `jsonld-*`, `canonical-*`, `og-relative-url` and `noindex`
-    findings under the script's severity, with Critical as Important; leave
+    [Both modes] Relay the `jsonld-*`, `canonical-*`, `og-relative-url` and
+    `noindex` findings, whether you ran the script or were given them under
+    Inputs, under the script's severity, with Critical as Important; leave
     the rest to `/seo-review`. Don't re-check those by hand.
 
     ## Checklist

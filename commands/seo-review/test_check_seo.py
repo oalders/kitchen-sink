@@ -187,7 +187,14 @@ class TestRedirects(Case):
         self.assertEqual(verdict["counts"], {"critical": 2, "important": 0, "minor": 0})
 
     def test_self_redirect_is_a_loop(self):
-        self.assertEqual(self.codes("--redirect", "/a", "/a/"), ["redirect-loop"])
+        self.assertEqual(self.codes("--redirect", "/a", "/a"), ["redirect-loop"])
+        self.assertEqual(self.codes("--redirect", "/a", "/b", "--redirect", "/b", "/a/"),
+                         ["redirect-loop", "redirect-loop"])
+
+    def test_normalising_redirect_is_not_a_loop(self):
+        self.assertEqual(self.codes("--redirect", "/a", "/a/"), [])
+        self.assertEqual(self.codes("--redirect", "/a", "/a?ref=1"), [])
+        self.assertEqual(self.codes("--removed", "/old", "--redirect", "/old", "/new/", "--redirect", "/new", "/new/"), [])
 
     def test_redirect_to_removed(self):
         self.assertEqual(
@@ -737,6 +744,7 @@ class TestInputsFile(Case):
         marker = os.path.join(self.dir, "ran")
         code, verdict, _ = self.inputs({"url": [f"/a$(touch {marker})", "/b; touch " + marker]})
         self.assertEqual(code, 1)
+        self.assertEqual({f["code"] for f in verdict["findings"]}, {"slug-chars"})
         self.assertFalse(os.path.exists(marker))
 
     def test_malformed_files_are_refused(self):
@@ -759,23 +767,6 @@ class TestInputsFile(Case):
         code, verdict, err = self.run_main("--inputs", os.path.join(self.dir, "none.json"))
         self.assertEqual((code, verdict), (2, None))
         self.assertIn("cannot read", err)
-
-
-class TestHtmlGlob(Case):
-    def test_each_match_is_checked_as_a_page(self):
-        os.mkdir(os.path.join(self.dir, "my corpus"))
-        for name in ("default_a.html", "default_b.html", "GPTBot.html"):
-            self.write(os.path.join("my corpus", name), "<html lang=en><body><p>hi</p></body></html>")
-        _, verdict, _ = self.run_main("--html-glob", os.path.join(self.dir, "my corpus", "default*.html"))
-        self.assertEqual(
-            sorted({os.path.basename(f["target"]) for f in verdict["findings"]}),
-            ["default_a.html", "default_b.html"],
-        )
-
-    def test_no_match_is_an_error_not_a_clean_verdict(self):
-        code, verdict, err = self.run_main("--html-glob", os.path.join(self.dir, "default*.html"))
-        self.assertEqual((code, verdict), (2, None))
-        self.assertIn("--html-glob", err)
 
 
 class TestReviewedEdges(Case):
@@ -830,6 +821,31 @@ class TestReviewedEdges(Case):
         self.assertEqual(self.codes("--url", "/blog/page/2", "--url", "/blog/p/3"), [])
         self.assertEqual(self.codes("--url", "/blog/12345"), ["slug-opaque-id"])
 
+    def test_colon_inside_a_word_is_not_a_route_parameter(self):
+        self.assertEqual(self.codes("--url", "/wiki/Foo:Bar"), ["slug-uppercase", "slug-chars"])
+
+    def test_json_ld_type_with_a_parameter_is_still_json_ld(self):
+        page = '<script type="application/ld+json; charset=utf-8">{not json}</script>'
+        self.assertEqual(self.codes("--fragment", self.write("p.html", page)), ["jsonld-invalid"])
+
+    def test_a_file_named_twice_is_one_page(self):
+        page = self.write("page.html", GOOD_PAGE)
+        self.assertEqual(self.codes("--html", page, "--html", page), [])
+        self.assertEqual(self.codes("--html", page, "--inputs", self.write("i.json", json.dumps({"html": [page]}))), [])
+
+    def test_unclosed_tags_do_not_cost_memory_per_tag(self):
+        page = self.write("p.html", "<body>" + "<a href=/x>word " * 50000 + "<h2>t" * 50000)
+        result = subprocess.run([sys.executable, SCRIPT, "--fragment", page], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0)
+
+    def test_file_over_the_size_limit_is_refused(self):
+        path = os.path.join(self.dir, "big.html")
+        with open(path, "wb") as handle:
+            handle.write(b"x" * (check_seo.MAX_FILE + 1))
+        code, verdict, err = self.run_main("--html", path)
+        self.assertEqual((code, verdict), (2, None))
+        self.assertIn("over 5 MB", err)
+
     def test_query_string_is_reported_once_and_not_as_slug_text(self):
         self.assertEqual(self.codes("--url", "/products?id=5"), ["slug-query"])
 
@@ -857,6 +873,25 @@ class TestSitemapEncoding(Case):
         ):
             with self.subTest(data=data[:24]):
                 self.assertEqual(self.sitemap(data), ["sitemap-invalid"])
+
+    def test_each_refusal_gives_its_own_reason(self):
+        for data, reason in (
+            (self.BOMB.format(enc="").encode("utf-8"), "DOCTYPE or entities"),
+            (self.BOMB.format(enc="").encode("utf-16"), "not UTF-8"),
+            (self.BOMB.format(enc=' encoding="utf-7"').encode("utf-7"), "not UTF-8"),
+        ):
+            path = os.path.join(self.dir, "sitemap.xml")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            _, verdict, _ = self.run_main("--sitemap", path)
+            self.assertIn(reason, verdict["findings"][0]["text"])
+
+    def test_impossible_lastmod_date(self):
+        body = ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/a</loc>'
+                "<lastmod>{}</lastmod></url></urlset>")
+        self.assertEqual(self.sitemap(body.format("2024-13-45").encode()), ["sitemap-lastmod-format"])
+        self.assertEqual(self.sitemap(body.format("2024-02-29T10:00:00Z").encode()), [])
+        self.assertEqual(self.sitemap(body.format("2024-06").encode()), [])
 
     def test_utf8_with_a_bom_is_read(self):
         ok = ('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'

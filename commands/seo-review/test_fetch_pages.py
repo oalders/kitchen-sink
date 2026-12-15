@@ -30,6 +30,7 @@ PAGE = b"<!doctype html><html><head><title>Hello</title></head><body><h1>Hello</
 
 class Handler(http.server.BaseHTTPRequestHandler):
     other = None  # origin of the second server, for the off-site redirect
+    no_robots = False
 
     def log_message(self, *args):
         pass
@@ -46,6 +47,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.server.seen.append(self.path)
         if self.path in ("/", "/ok", "/blog/a-post", "/a/b", "/a_b"):
             self.reply(200, PAGE)
+        elif self.path == "/robots.txt" and self.no_robots:
+            self.reply(404)
+        elif self.path == "/not-modified":
+            self.reply(304)
+        elif self.path == "/drip":
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                for _ in range(40):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
         elif self.path == "/robots.txt":
             self.reply(200, b"User-agent: *\nAllow: /\n")
         elif self.path == "/sitemap.xml":
@@ -124,8 +138,9 @@ class TestFetch(Case):
         self.assertEqual(
             manifest["pages"],
             [
-                {"path": "/", "file": os.path.join(self.out, "page-000.html"), "status": 200},
-                {"path": "/blog/a-post", "file": os.path.join(self.out, "page-001.html"), "status": 200},
+                {"path": "/", "file": os.path.join(self.out, "page-000.html"), "status": 200, "redirected": False},
+                {"path": "/blog/a-post", "file": os.path.join(self.out, "page-001.html"), "status": 200,
+                 "redirected": False},
             ],
         )
         self.assertEqual(self.saved("page-001.html"), PAGE)
@@ -145,6 +160,7 @@ class TestFetch(Case):
         code, manifest, _ = self.fetch(["/moved"])
         self.assertEqual(code, 0)
         self.assertEqual(self.saved("page-000.html"), PAGE)
+        self.assertTrue(manifest["pages"][0]["redirected"])
 
     def test_redirect_to_another_origin_is_refused(self):
         code, manifest, _ = self.fetch(["/off-site"])
@@ -165,6 +181,16 @@ class TestFetch(Case):
     def test_slow_response_times_out(self):
         _, manifest, _ = self.fetch(["/slow"], "--timeout", "0.3")
         self.assertEqual(self.reasons(manifest), [("/slow", "timeout")])
+
+    def test_slow_body_is_cut_off_at_the_timeout(self):
+        started = time.monotonic()
+        _, manifest, _ = self.fetch(["/drip"], "--timeout", "0.5")
+        self.assertEqual(self.reasons(manifest), [("/drip", "timeout")])
+        self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_3xx_that_is_not_a_redirect_keeps_its_status(self):
+        _, manifest, _ = self.fetch(["/not-modified"])
+        self.assertEqual(self.reasons(manifest), [("/not-modified", "http-304")])
 
     def test_unreachable_site(self):
         closed = serve()
@@ -189,6 +215,11 @@ class TestPathsAreValidated(Case):
             "http://evil.example/x",
             "/a/../../etc/passwd",
             "/a/./b",
+            "/a//b",
+            "/a/..",
+            "/%2e%2e/%2E%2e/etc/passwd",
+            "/a%2f..%2fb/c",
+            "/ok\n",
             "/a\nb",
             "/café",
             "",
@@ -216,6 +247,14 @@ class TestSiteFilesAndInputs(Case):
             json.loads(self.saved("inputs.json")),
             {"html": [os.path.join(self.out, "page-000.html")], "robots": [], "sitemap": []},
         )
+
+    def test_missing_site_file_is_reported_and_left_out(self):
+        with mock.patch.object(Handler, "no_robots", True):
+            code, manifest, _ = self.fetch(["/"], "--site-files")
+        self.assertEqual(code, 1)
+        self.assertEqual(manifest["failed"], [{"index": None, "path": "/robots.txt", "reason": "http-404"}])
+        inputs = json.loads(self.saved("inputs.json"))
+        self.assertEqual((inputs["robots"], len(inputs["sitemap"])), ([], 1))
 
     def test_site_files_land_in_inputs(self):
         code, _, _ = self.fetch(["/"], "--site-files")
@@ -254,6 +293,12 @@ class TestArguments(Case):
                 self.assertIn("--site", err)
         self.assertEqual(self.server.seen, [])
 
+    def test_site_with_trailing_whitespace_is_refused(self):
+        for tail in ("\n", " ", "\t"):
+            code, manifest, _ = self.fetch(["/"], site=self.site + tail)
+            self.assertEqual((code, manifest), (2, None))
+        self.assertEqual(self.server.seen, [])
+
     def test_paths_file_must_be_a_json_list(self):
         for raw in ("not json", '{"paths": ["/"]}', '"/"'):
             with self.subTest(raw=raw):
@@ -264,6 +309,18 @@ class TestArguments(Case):
         code, _, _ = self.fetch(["/"] * (fetch_pages.MAX_PATHS + 1))
         self.assertEqual(code, 2)
         self.assertEqual(self.server.seen, [])
+
+    def test_timeout_must_be_positive(self):
+        code, manifest, _ = self.fetch(["/"], "--timeout", "0")
+        self.assertEqual((code, manifest), (2, None))
+        self.assertEqual(self.server.seen, [])
+
+    def test_out_that_cannot_be_a_directory(self):
+        blocker = os.path.join(self.dir, "file")
+        open(blocker, "w").close()
+        self.out = os.path.join(blocker, "pages")
+        code, manifest, _ = self.fetch(["/"])
+        self.assertEqual((code, manifest), (2, None))
 
     def test_missing_paths_file(self):
         out = io.StringIO()

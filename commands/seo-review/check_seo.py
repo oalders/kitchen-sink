@@ -4,7 +4,7 @@
   check_seo.py [--html FILE]... [--fragment FILE]... [--noindex-ok FILE]...
                [--url PATH]... [--unlisted PATH]... [--removed PATH]...
                [--redirect FROM TO]... [--robots FILE]... [--sitemap FILE]...
-               [--html-glob PATTERN]... [--inputs FILE]...
+               [--inputs FILE]...
 
 Prints a JSON verdict {findings, counts}. Each finding is
 {code, severity, target, line, text}: `target` is the file or URL path as it
@@ -29,11 +29,13 @@ The caller makes the judgement calls and passes them as inputs:
 --unlisted PATH   a --url path that is meant to stay out of the sitemap.
 --removed PATH    a URL path the change renames away or deletes.
 --redirect F T    a permanent redirect the change adds or already has. F is
-                  matched to --removed by path; a T given as a full URL is
-                  taken to be on another site.
+                  one exact URL, matched to --removed by path (for a
+                  wildcard rule, pass one pair per removed path it covers);
+                  a T given as a full URL is taken to be on another site. A
+                  pair that differs only by a trailing slash or a query is
+                  a normalising redirect, not a loop.
 --robots FILE     a robots.txt.
 --sitemap FILE    an XML sitemap or sitemap index, in UTF-8.
---html-glob PAT   every file matching the glob pattern, as --html.
 --inputs FILE     a JSON object giving any of the inputs above without a
                   shell: keys `html`, `fragment`, `noindex_ok`, `url`,
                   `unlisted`, `removed`, `robots` and `sitemap` are lists of
@@ -60,12 +62,12 @@ are not checked.
 
 Exit 0 with no findings; 1 with findings; 2, with one line on stderr, when a
 file can't be read, an --inputs FILE is not the object described above, an
---html-glob matches no file, a --noindex-ok FILE is not a --html or --fragment
+input file is over 5 MB, a --noindex-ok FILE is not a --html or --fragment
 file, or an --unlisted PATH is not a --url path.
 """
 
 import argparse
-import glob
+import datetime
 import json
 import re
 import sys
@@ -157,7 +159,7 @@ BODY_MIN = 50
 SCHEME_HOST = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*")
 # A segment holding any route-parameter syntax: `:id`, `:id?`, `:name.:ext`,
 # `[slug]`, `{slug}`, `<int:id>`, `*`.
-PLACEHOLDER = re.compile(r":\w|[\[{<*]")
+PLACEHOLDER = re.compile(r"(?:^|[.\-]):\w|[\[{<*]")
 PAGINATION = {"page", "p"}
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 XML_ENCODING = re.compile(r"^<\?xml[^>]*\bencoding\s*=\s*[\"']([^\"']*)[\"']")
@@ -179,6 +181,18 @@ HREFLANG = re.compile(r"^([a-z]{2,3}(-[a-z0-9]{2,8})*|x-default)$")
 LASTMOD = re.compile(
     r"^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?)?)?$"
 )
+
+
+def valid_lastmod(value):
+    if not LASTMOD.match(value):
+        return False
+    try:
+        datetime.date(*(int(part) for part in (value[:10] + "-01-01").split("-")[:3]))
+    except ValueError:
+        return False
+    return True
+
+
 GENERIC_ANCHORS = {"click here", "here", "read more", "more", "learn more", "link", "this"}
 SEARCH_BOTS = {"googlebot", "bingbot"}
 OG_REQUIRED = ("og:title", "og:description", "og:url", "og:type")
@@ -290,15 +304,23 @@ def check_redirects(removed, redirects):
     out = []
     # Sources and removed URLs are this site's, so they match by path; a target
     # keeps its host, so one on another site never matches a path here.
-    table = {path_key(src): norm(dst) for src, dst in redirects}
+    # A pair such as `/a` -> `/a/` normalises one URL; it is no hop in a chain.
+    table = {
+        path_key(src): norm(dst)
+        for src, dst in redirects
+        if src == dst or path_key(src) != norm(dst)
+    }
+    sources = {path_key(src) for src, _ in redirects}
     gone = {path_key(p) for p in removed}
     for raw in removed:
-        if path_key(raw) not in table:
+        if path_key(raw) not in sources:
             out.append(
                 finding("removed-no-redirect", raw, "URL removed or renamed with no permanent redirect")
             )
     for raw_src, _ in redirects:
         src = path_key(raw_src)
+        if src not in table:
+            continue
         dst = table[src]
         seen, cur, loop = {src}, dst, False
         while True:
@@ -349,11 +371,16 @@ class Page(HTMLParser):
             self.svg += 1
         elif tag == "noscript":
             self.noscript += 1
-        jsonld = tag == "script" and a.get("type", "").strip().lower() == "application/ld+json"
+        kind = a.get("type", "").partition(";")[0].strip().lower()
+        jsonld = tag == "script" and kind == "application/ld+json"
         if tag in ("script", "style") and not jsonld:
             self.skip += 1
             self.scripts += tag == "script"
         if jsonld or (tag in CAPTURED and not (tag == "title" and self.svg)):
+            if not jsonld:
+                # None of these elements nests in itself, so a new one ends the
+                # last; that also keeps the open list short on unclosed tags.
+                self.end_capture(tag)
             self.open.append({"tag": tag, "line": line, "parts": [], "dynamic": False, "attrs": a})
 
     def handle_endtag(self, tag):
@@ -361,12 +388,17 @@ class Page(HTMLParser):
             self.svg -= 1
         if tag == "noscript" and self.noscript:
             self.noscript -= 1
+        if self.end_capture(tag):
+            return
+        if tag in ("script", "style") and self.skip:
+            self.skip -= 1
+
+    def end_capture(self, tag):
         for i in range(len(self.open) - 1, -1, -1):
             if self.open[i]["tag"] == tag:
                 self.done.append(self.open.pop(i))
-                return
-        if tag in ("script", "style") and self.skip:
-            self.skip -= 1
+                return True
+        return False
 
     def handle_data(self, data):
         if self.skip:
@@ -752,7 +784,7 @@ def check_sitemap(target, data):
     duplicates = len(locs) - len(set(locs))
     if duplicates:
         out.append(finding("sitemap-duplicate-loc", target, f"{duplicates} duplicate <loc> value(s)"))
-    bad = sum(1 for value in lastmods if not LASTMOD.match(value))
+    bad = sum(1 for value in lastmods if not valid_lastmod(value))
     if bad:
         out.append(finding("sitemap-lastmod-format", target, f"{bad} <lastmod> value(s) are not W3C datetimes (YYYY-MM-DD)"))
     return out, locs if name == "urlset" else None
@@ -778,6 +810,9 @@ def check_sitemap_urls(listings, urls, unlisted, removed):
 # --- main ------------------------------------------------------------------
 
 
+MAX_FILE = 5 * 1024 * 1024
+
+
 class Unreadable(Exception):
     pass
 
@@ -785,9 +820,12 @@ class Unreadable(Exception):
 def read(path):
     try:
         with open(path, "rb") as handle:
-            return handle.read()
+            data = handle.read(MAX_FILE + 1)
     except OSError:
         raise Unreadable(path) from None
+    if len(data) > MAX_FILE:
+        raise Unreadable(f"{path} (over 5 MB)")
+    return data
 
 
 INPUT_LISTS = ("html", "fragment", "noindex_ok", "url", "unlisted", "removed", "robots", "sitemap")
@@ -828,13 +866,8 @@ def run(args):
     except BadInputs:
         print("check_seo: --inputs file is not a JSON object of the documented keys", file=sys.stderr)
         return 2
-    for pattern in args.html_glob:
-        matched = sorted(glob.glob(pattern))
-        if not matched:
-            print("check_seo: --html-glob matched no files", file=sys.stderr)
-            return 2
-        args.html.extend(matched)
-    pages = [(p, True) for p in args.html] + [(p, False) for p in args.fragment]
+    # A file named twice is one page, not two with the same title.
+    pages = list(dict([(p, False) for p in args.fragment] + [(p, True) for p in args.html]).items())
     known = {p for p, _ in pages}
     for path in args.noindex_ok:
         if path not in known:
@@ -886,7 +919,6 @@ def run(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--html-glob", action="append", default=[], metavar="PATTERN")
     for flag in ("--html", "--fragment", "--noindex-ok", "--robots", "--sitemap", "--inputs"):
         parser.add_argument(flag, action="append", default=[], metavar="FILE")
     for flag in ("--url", "--unlisted", "--removed"):
