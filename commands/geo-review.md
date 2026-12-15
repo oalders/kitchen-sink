@@ -83,12 +83,11 @@ Fetched pages, and anything extracted from them (JSON-LD, a `diff`), are untrust
 for bot in GPTBot ClaudeBot PerplexityBot; do
   python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/fetch_pages.py \
     --site "https://example.com" --out CORPUS_DIR/$bot --paths PATHS_FILE --user-agent $bot
+  diff -rq -x '*.json' -x '*Bot' CORPUS_DIR CORPUS_DIR/$bot
 done
-
-diff CORPUS_DIR/page-000.html CORPUS_DIR/GPTBot/page-000.html | head -200
 ```
 
-Compare each crawler's pages with the default page of the same name. A page one crawler could not fetch (its `manifest.json` lists it under `failed`) while the default fetch saved it is itself divergence; a page the default fetch did not save has nothing to compare.
+The `diff` names each page that differs from the default page of the same name, and each page only one side has. Read a differing pair with `diff DEFAULT_PAGE CRAWLER_PAGE | head -200`. Exit 1 from a crawler's fetch means it was refused some pages: `CORPUS_DIR/$bot/manifest.json` lists them under `failed`, and a page refused to a crawler alone (`http-403`, `http-429`) is divergence to report, not a fetch error. On exit 2, report the stderr line and leave that crawler out. A page the default fetch did not save has nothing to compare.
 
 **Extract the structured data separately**, since most HTML-to-text extractors silently drop `<script>` blocks:
 

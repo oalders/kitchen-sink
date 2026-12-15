@@ -742,10 +742,12 @@ class TestInputsFile(Case):
 
     def test_shell_text_in_a_value_is_only_a_slug(self):
         marker = os.path.join(self.dir, "ran")
-        code, verdict, _ = self.inputs({"url": [f"/a$(touch {marker})", "/b; touch " + marker]})
+        urls = [f"/a$(touch {marker})", "/b; touch " + marker]
+        code, verdict, _ = self.inputs({"url": urls})
         self.assertEqual(code, 1)
-        # The temp directory's own name is part of the slug, so other slug codes may join.
-        self.assertIn("slug-chars", {f["code"] for f in verdict["findings"]})
+        # The temp directory's own name is part of each slug, so other slug codes may join.
+        flagged = [f["target"] for f in verdict["findings"] if f["code"] == "slug-chars"]
+        self.assertEqual(sorted(flagged), sorted(urls))
         self.assertFalse(os.path.exists(marker))
 
     def test_malformed_files_are_refused(self):

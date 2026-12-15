@@ -13,7 +13,8 @@ Usage:
                passes through a shell.
 --site-files   also fetch /robots.txt and /sitemap.xml.
 --timeout N    seconds allowed for one whole fetch: connection, headers,
-               redirects and body (default 20).
+               redirects and body (default 20, at most 3600). The limit is
+               a Unix alarm, so call `fetch` from the main thread only.
 --user-agent NAME
                fetch as one of the crawlers in AGENTS below (`GPTBot`,
                `ClaudeBot`, `PerplexityBot`) instead of as this script.
@@ -48,6 +49,7 @@ arguments are unusable or a file can't be read or written.
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import signal
@@ -60,6 +62,7 @@ import urllib.request
 MAX_BYTES = 5 * 1024 * 1024
 MAX_REDIRECTS = 5
 MAX_PATHS = 200
+MAX_TIMEOUT = 3600
 PATH = re.compile(r"^/[A-Za-z0-9._~%/-]*$")
 SITE_FILES = (("robots", "/robots.txt", "robots.txt"), ("sitemap", "/sitemap.xml", "sitemap.xml"))
 REASONS = ("invalid-path", "redirect-off-site", "too-many-redirects", "too-large", "timeout", "error")
@@ -141,8 +144,9 @@ def fetch(site, path, timeout, agent="default"):
     alarm = hasattr(signal, "setitimer")
     if alarm:
         previous = signal.signal(signal.SIGALRM, out_of_time)
-        signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, timeout)
         return fetch_within(site, path, timeout, agent)
     finally:
         if alarm:
@@ -194,8 +198,8 @@ def run(args):
     if site is None:
         print("fetch_pages: --site must be http(s)://host[:port] and nothing more", file=sys.stderr)
         return 2
-    if args.timeout <= 0:
-        print("fetch_pages: --timeout must be positive", file=sys.stderr)
+    if not math.isfinite(args.timeout) or not 0 < args.timeout <= MAX_TIMEOUT:
+        print(f"fetch_pages: --timeout must be above 0 and at most {MAX_TIMEOUT}", file=sys.stderr)
         return 2
     try:
         with open(args.paths, encoding="utf-8-sig") as handle:
