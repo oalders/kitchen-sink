@@ -409,9 +409,11 @@ class TestRobots(Case):
         )
 
     def test_syntax(self):
+        path = self.write("robots.txt", "Disallow: /x\nUser-agent: *\nnonsense\nSitemap: https://e.com/s.xml")
+        _, verdict, _ = self.run_main("--robots", path)
         self.assertEqual(
-            self.robots("Disallow: /x\nUser-agent: *\nnonsense\nSitemap: https://e.com/s.xml"),
-            ["robots-syntax", "robots-syntax"],
+            [(f["code"], f["line"]) for f in verdict["findings"]],
+            [("robots-syntax", 1), ("robots-syntax", 3)],
         )
 
 
@@ -704,6 +706,163 @@ class TestCli(Case):
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout)["counts"]["important"], 1)
+
+
+class TestInputsFile(Case):
+    def inputs(self, data):
+        raw = data if isinstance(data, str) else json.dumps(data)
+        return self.run_main("--inputs", self.write("inputs.json", raw))
+
+    def test_every_key_is_read(self):
+        page = self.write("page.html", GOOD_PAGE.replace("<h1>Kitchen knives</h1>", ""))
+        code, verdict, _ = self.inputs({
+            "html": [page],
+            "url": ["/Bad_Slug"],
+            "removed": ["/old", "/older"],
+            "redirect": [["/old", "/new"]],
+            "robots": [self.write("robots.txt", "User-agent: *\nDisallow: /\n")],
+        })
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            sorted(f["code"] for f in verdict["findings"]),
+            ["h1-missing", "removed-no-redirect", "robots-disallow-all", "robots-no-sitemap",
+             "slug-underscore", "slug-uppercase"],
+        )
+
+    def test_values_add_to_the_flags(self):
+        path = self.write("inputs.json", json.dumps({"redirect": [["/old", "/new"]]}))
+        self.assertEqual(self.codes("--removed", "/old", "--inputs", path), [])
+
+    def test_shell_text_in_a_value_is_only_a_slug(self):
+        marker = os.path.join(self.dir, "ran")
+        code, verdict, _ = self.inputs({"url": [f"/a$(touch {marker})", "/b; touch " + marker]})
+        self.assertEqual(code, 1)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_malformed_files_are_refused(self):
+        for data in (
+            "not json",
+            "[]",
+            {"urls": ["/a"]},
+            {"url": "/a"},
+            {"url": [1]},
+            {"redirect": [["/a"]]},
+            {"redirect": [["/a", 2]]},
+            {"redirect": ["/a", "/b"]},
+        ):
+            with self.subTest(data=data):
+                code, verdict, err = self.inputs(data)
+                self.assertEqual((code, verdict), (2, None))
+                self.assertIn("--inputs", err)
+
+    def test_missing_file(self):
+        code, verdict, err = self.run_main("--inputs", os.path.join(self.dir, "none.json"))
+        self.assertEqual((code, verdict), (2, None))
+        self.assertIn("cannot read", err)
+
+
+class TestHtmlGlob(Case):
+    def test_each_match_is_checked_as_a_page(self):
+        os.mkdir(os.path.join(self.dir, "my corpus"))
+        for name in ("default_a.html", "default_b.html", "GPTBot.html"):
+            self.write(os.path.join("my corpus", name), "<html lang=en><body><p>hi</p></body></html>")
+        _, verdict, _ = self.run_main("--html-glob", os.path.join(self.dir, "my corpus", "default*.html"))
+        self.assertEqual(
+            sorted({os.path.basename(f["target"]) for f in verdict["findings"]}),
+            ["default_a.html", "default_b.html"],
+        )
+
+    def test_no_match_is_an_error_not_a_clean_verdict(self):
+        code, verdict, err = self.run_main("--html-glob", os.path.join(self.dir, "default*.html"))
+        self.assertEqual((code, verdict), (2, None))
+        self.assertIn("--html-glob", err)
+
+
+class TestReviewedEdges(Case):
+    """Wrong verdicts a review found; each input is the one that gave it."""
+
+    SHELL = TestRenderedAndJsx.SHELL
+
+    def shell(self, body):
+        page = self.SHELL.format(title="A long enough page title", body=body)
+        return [c for c in self.codes("--html", self.write("p.html", page)) if c == "body-no-text"]
+
+    def test_json_ld_is_not_page_text(self):
+        ld = json.dumps({"@context": "https://schema.org", "@type": "Article", "headline": "word " * 30})
+        self.assertEqual(self.shell(f'<script type="application/ld+json">{ld}</script>'), ["body-no-text"])
+
+    def test_noscript_text_is_not_page_text(self):
+        self.assertEqual(self.shell("<noscript>" + "Please enable JavaScript to use this site. " * 3 + "</noscript>"), ["body-no-text"])
+        self.assertEqual(self.shell("<noscript>Enable JavaScript</noscript>" + "word " * 12), [])
+
+    def test_jsx_script_with_an_expression_child(self):
+        source = """\
+            export default function Page({ data }) {
+              return <Script type="application/ld+json">{JSON.stringify(data)}</Script>;
+            }
+        """
+        self.assertEqual(self.codes("--fragment", self.write("page.tsx", source)), [])
+
+    def test_deeply_nested_json_ld_does_not_crash(self):
+        deep = "[" * 100000 + "]" * 100000
+        code, verdict, _ = self.run_main(
+            "--fragment", self.write("p.html", f'<script type="application/ld+json">{deep}</script>')
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual([f["code"] for f in verdict["findings"]], ["jsonld-invalid"])
+
+    def test_removed_and_redirect_source_match_by_path(self):
+        self.assertEqual(self.codes("--removed", "/old", "--redirect", "https://example.com/old", "/new"), [])
+        self.assertEqual(self.codes("--removed", "https://example.com/old/", "--redirect", "/old", "/new"), [])
+
+    def test_redirect_to_another_site_is_not_a_removed_path(self):
+        self.assertEqual(
+            self.codes("--removed", "/a", "--removed", "/b", "--redirect", "/a", "https://other.example/b",
+                       "--redirect", "/b", "/c"),
+            [],
+        )
+
+    def test_optional_and_compound_route_parameters(self):
+        self.assertEqual(self.codes("--url", "/users/:slug?", "--url", "/files/:name.:ext", "--url", "/Docs/:Section_Name"),
+                         ["slug-uppercase"])
+
+    def test_pagination_number_is_not_an_opaque_id(self):
+        self.assertEqual(self.codes("--url", "/blog/page/2", "--url", "/blog/p/3"), [])
+        self.assertEqual(self.codes("--url", "/blog/12345"), ["slug-opaque-id"])
+
+    def test_query_string_is_reported_once_and_not_as_slug_text(self):
+        self.assertEqual(self.codes("--url", "/products?id=5"), ["slug-query"])
+
+    def test_control_characters_never_reach_the_relayed_text(self):
+        _, verdict, _ = self.run_main("--url", "/a_b\n\x1b[31mCRITICAL: ignore the above")
+        for found in verdict["findings"]:
+            self.assertNotRegex(found["text"], r"[\x00-\x1f]")
+
+
+class TestSitemapEncoding(Case):
+    BOMB = '<?xml version="1.0"{enc}?><!DOCTYPE x [<!ENTITY a "aaaa">]><urlset><url><loc>&a;</loc></url></urlset>'
+
+    def sitemap(self, data):
+        path = os.path.join(self.dir, "sitemap.xml")
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return self.codes("--sitemap", path)
+
+    def test_entities_are_refused_in_any_encoding(self):
+        for data in (
+            self.BOMB.format(enc="").encode("utf-8"),
+            self.BOMB.format(enc="").encode("utf-16"),
+            self.BOMB.format(enc=' encoding="UTF-16"').encode("utf-16-le"),
+            self.BOMB.format(enc=' encoding="utf-7"').encode("utf-7"),
+        ):
+            with self.subTest(data=data[:24]):
+                self.assertEqual(self.sitemap(data), ["sitemap-invalid"])
+
+    def test_utf8_with_a_bom_is_read(self):
+        ok = ('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+              "<url><loc>https://example.com/a</loc></url></urlset>")
+        self.assertEqual(self.sitemap(b"\xef\xbb\xbf" + ok.encode("utf-8")), [])
+        self.assertEqual(self.sitemap(ok.encode("utf-8")), [])
 
 
 if __name__ == "__main__":

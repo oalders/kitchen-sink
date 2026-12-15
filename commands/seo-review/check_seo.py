@@ -4,13 +4,15 @@
   check_seo.py [--html FILE]... [--fragment FILE]... [--noindex-ok FILE]...
                [--url PATH]... [--unlisted PATH]... [--removed PATH]...
                [--redirect FROM TO]... [--robots FILE]... [--sitemap FILE]...
+               [--html-glob PATTERN]... [--inputs FILE]...
 
 Prints a JSON verdict {findings, counts}. Each finding is
 {code, severity, target, line, text}: `target` is the file or URL path as it
 was passed, `line` is 1-based or null, and `text` is the line to relay, built
-only from the target, line, counts and fixed wording, never from page content.
-Severity is `critical`, `important` or `minor`; findings are sorted in that
-order. CODES below lists every code.
+only from the target (control characters replaced), line, counts and fixed
+wording, never from page content. Severity is `critical`, `important` or
+`minor`; findings are sorted in that order. CODES below lists every check the
+script makes, as the code it reports.
 
 The caller makes the judgement calls and passes them as inputs:
 
@@ -20,15 +22,24 @@ The caller makes the judgement calls and passes them as inputs:
 --fragment FILE   a layout, partial or component: only what is present is
                   checked, nothing is reported missing.
 --noindex-ok FILE a --html or --fragment file that is meant to carry noindex.
---url PATH        a URL path (or full URL) the change adds or keeps, checked
-                  as a slug. Route placeholders (`:id`, `[slug]`, `{slug}`,
+--url PATH        a URL path (or full URL) the change adds or renames to,
+                  checked as a slug. Route placeholders (`:id`, `[slug]`, `{slug}`,
                   `<int:id>`, `*`) are skipped, except that a final
                   placeholder named like an id is reported `slug-opaque-id`.
 --unlisted PATH   a --url path that is meant to stay out of the sitemap.
 --removed PATH    a URL path the change renames away or deletes.
---redirect F T    a permanent redirect the change adds or already has.
+--redirect F T    a permanent redirect the change adds or already has. F is
+                  matched to --removed by path; a T given as a full URL is
+                  taken to be on another site.
 --robots FILE     a robots.txt.
---sitemap FILE    an XML sitemap or sitemap index.
+--sitemap FILE    an XML sitemap or sitemap index, in UTF-8.
+--html-glob PAT   every file matching the glob pattern, as --html.
+--inputs FILE     a JSON object giving any of the inputs above without a
+                  shell: keys `html`, `fragment`, `noindex_ok`, `url`,
+                  `unlisted`, `removed`, `robots` and `sitemap` are lists of
+                  strings, `redirect` a list of [FROM, TO] pairs. They add to
+                  the flags. Use it for any value that comes from a diff or a
+                  fetched page.
 
 Inputs are also checked against each other. A root-relative link, or a
 canonical, that points at a --removed path is reported. With a --sitemap, a
@@ -39,7 +50,7 @@ are checked for a return link between the pages given, matched by canonical.
 
 A .jsx, .tsx, .js, .ts or .mdx page is read as JSX: any value holding `{` is
 dynamic, <Link>, <Image>, <Head> and <Script> are read as <a>, <img>, <head>
-and <script>, and an empty JSON-LD element is not reported. A page whose tags
+and <script>, and JSON-LD is not checked. A page whose tags
 come from a metadata API has nothing to check in source; pass its rendered
 output instead.
 
@@ -48,11 +59,13 @@ is dynamic: it counts as present, and its length, URL form and JSON validity
 are not checked.
 
 Exit 0 with no findings; 1 with findings; 2, with one line on stderr, when a
-file can't be read, a --noindex-ok FILE is not a --html or --fragment file, or
-an --unlisted PATH is not a --url path.
+file can't be read, an --inputs FILE is not the object described above, an
+--html-glob matches no file, a --noindex-ok FILE is not a --html or --fragment
+file, or an --unlisted PATH is not a --url path.
 """
 
 import argparse
+import glob
 import json
 import re
 import sys
@@ -142,7 +155,12 @@ SLUG_MAX, DEPTH_MAX = 60, 4
 BODY_MIN = 50
 
 SCHEME_HOST = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*")
-PLACEHOLDER = re.compile(r"^(:\w+|\[{1,2}(\.\.\.)?\w+\]{1,2}|\{[^{}]+\}|<[^<>]+>|\*+)$")
+# A segment holding any route-parameter syntax: `:id`, `:id?`, `:name.:ext`,
+# `[slug]`, `{slug}`, `<int:id>`, `*`.
+PLACEHOLDER = re.compile(r":\w|[\[{<*]")
+PAGINATION = {"page", "p"}
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+XML_ENCODING = re.compile(r"^<\?xml[^>]*\bencoding\s*=\s*[\"']([^\"']*)[\"']")
 ID_NAME = re.compile(r"^(id|uuid|\w*_id|\w*I[dD])$")
 EXTENSION = re.compile(r"\.(html?|php|aspx?|jsp|cfm)$", re.I)
 YEAR = re.compile(r"^(19|20)\d{2}$")
@@ -169,7 +187,8 @@ CAPTURED = HEADINGS | {"title", "a", "body"}
 
 
 def finding(code, target, text, line=None):
-    where = f"{target}:{line}" if line else target
+    shown = CONTROL.sub("?", target)
+    where = f"{shown}:{line}" if line else shown
     return {
         "code": code,
         "severity": CODES[code],
@@ -185,7 +204,7 @@ def finding(code, target, text, line=None):
 def url_path(raw):
     """Return (path, has_query) for a URL path or a full URL."""
     path = SCHEME_HOST.sub("", raw).partition("#")[0]
-    path, query, _ = path.partition("?")
+    path, _, query = path.partition("?")
     return path, bool(query)
 
 
@@ -195,7 +214,7 @@ def path_key(url):
 
 
 def has_placeholder(raw):
-    return any(PLACEHOLDER.match(s) for s in url_path(raw)[0].split("/") if s)
+    return any(PLACEHOLDER.search(s) for s in url_path(raw)[0].split("/") if s)
 
 
 def check_slug(raw):
@@ -212,8 +231,8 @@ def check_slug(raw):
         add("slug-depth", f"{len(segments)} path segments; more than {DEPTH_MAX} buries the page")
     if not segments:
         return out
-    last_is_word = not PLACEHOLDER.match(segments[-1])
-    words = [unquote(s) for s in segments if not PLACEHOLDER.match(s)]
+    last_is_word = not PLACEHOLDER.search(segments[-1])
+    words = [unquote(s) for s in segments if not PLACEHOLDER.search(s)]
     if last_is_word and EXTENSION.search(words[-1]):
         add("slug-extension", "file extension in the URL; serve the page without it")
         words[-1] = EXTENSION.sub("", words[-1])
@@ -231,7 +250,9 @@ def check_slug(raw):
         add("slug-long", f"a segment longer than {SLUG_MAX} characters")
     if any(YEAR.match(w) for w in words) or (last_is_word and YEAR_IN.search(words[-1])):
         add("slug-date", "a year in the URL; it goes stale when the page is updated")
-    elif last_is_word and OPAQUE.match(words[-1]):
+    elif last_is_word and OPAQUE.match(words[-1]) and not (
+        words[-1].isdigit() and len(segments) > 1 and segments[-2].lower() in PAGINATION
+    ):
         add("slug-opaque-id", "the last segment is an opaque id; add descriptive words")
     elif not last_is_word and any(
         ID_NAME.match(n) for n in re.findall(r"[A-Za-z_]\w*", segments[-1])
@@ -267,15 +288,17 @@ def norm(url):
 
 def check_redirects(removed, redirects):
     out = []
-    table = {norm(src): norm(dst) for src, dst in redirects}
-    gone = {norm(p) for p in removed}
+    # Sources and removed URLs are this site's, so they match by path; a target
+    # keeps its host, so one on another site never matches a path here.
+    table = {path_key(src): norm(dst) for src, dst in redirects}
+    gone = {path_key(p) for p in removed}
     for raw in removed:
-        if norm(raw) not in table:
+        if path_key(raw) not in table:
             out.append(
                 finding("removed-no-redirect", raw, "URL removed or renamed with no permanent redirect")
             )
     for raw_src, _ in redirects:
-        src = norm(raw_src)
+        src = path_key(raw_src)
         dst = table[src]
         seen, cur, loop = {src}, dst, False
         while True:
@@ -306,7 +329,7 @@ class Page(HTMLParser):
         self.metas, self.links, self.no_alt = [], [], []
         self.open, self.done = [], []
         self.html_seen, self.lang = False, ""
-        self.skip = self.svg = self.scripts = 0
+        self.skip = self.svg = self.scripts = self.noscript = 0
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
@@ -324,6 +347,8 @@ class Page(HTMLParser):
                 self.handle_data(a["alt"])
         elif tag == "svg":
             self.svg += 1
+        elif tag == "noscript":
+            self.noscript += 1
         jsonld = tag == "script" and a.get("type", "").strip().lower() == "application/ld+json"
         if tag in ("script", "style") and not jsonld:
             self.skip += 1
@@ -334,6 +359,8 @@ class Page(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "svg" and self.svg:
             self.svg -= 1
+        if tag == "noscript" and self.noscript:
+            self.noscript -= 1
         for i in range(len(self.open) - 1, -1, -1):
             if self.open[i]["tag"] == tag:
                 self.done.append(self.open.pop(i))
@@ -344,8 +371,13 @@ class Page(HTMLParser):
     def handle_data(self, data):
         if self.skip:
             return
+        if self.open and self.open[-1]["tag"] == "script":
+            self.open[-1]["parts"].append(data)  # JSON-LD is not page text
+            return
         for cap in self.open:
-            cap["parts"].append(data)
+            # <noscript> text is not what a crawler that runs scripts indexes.
+            if not (self.noscript and cap["tag"] == "body"):
+                cap["parts"].append(data)
 
     def handle_pi(self, data):
         for cap in self.open:
@@ -391,11 +423,11 @@ def check_length(out, target, kind, line, value, most, least):
 def check_jsonld(out, target, cap, jsx):
     raw = raw_text(cap)
     line = cap["line"]
-    if cap["dynamic"] or TEMPLATE_STRICT.search(raw) or (jsx and not raw.strip()):
+    if jsx or cap["dynamic"] or TEMPLATE_STRICT.search(raw):
         return
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         out.append(finding("jsonld-invalid", target, "JSON-LD block is not valid JSON", line))
         return
     nodes = data if isinstance(data, list) else [data]
@@ -692,12 +724,20 @@ def check_sitemap(target, data):
     def invalid(text):
         return [finding("sitemap-invalid", target, text)], None
 
-    # Refuse entity declarations rather than expand them.
-    if re.search(rb"<!\s*(DOCTYPE|ENTITY)", data, re.I):
+    # Refuse entity declarations rather than expand them. The check reads the
+    # text the parser will see, so only UTF-8 is accepted.
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return invalid("sitemap is not UTF-8")
+    declared = XML_ENCODING.match(text)
+    if "\x00" in text or (declared and declared.group(1).lower() not in ("utf-8", "utf8")):
+        return invalid("sitemap is not UTF-8")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.I):
         return invalid("sitemap declares a DOCTYPE or entities")
     try:
-        root = ET.fromstring(data)
-    except (ET.ParseError, ValueError):
+        root = ET.fromstring(text.encode("utf-8"))
+    except (ET.ParseError, ValueError, RecursionError):
         return invalid("sitemap is not well-formed XML")
     namespace, _, name = root.tag.rpartition("}")
     if name not in ("urlset", "sitemapindex"):
@@ -750,16 +790,59 @@ def read(path):
         raise Unreadable(path) from None
 
 
+INPUT_LISTS = ("html", "fragment", "noindex_ok", "url", "unlisted", "removed", "robots", "sitemap")
+
+
+class BadInputs(Exception):
+    pass
+
+
+def load_inputs(args, path):
+    """Add an --inputs file's values to the parsed flags."""
+    try:
+        data = json.loads(read(path).decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        raise BadInputs(path) from None
+    if not isinstance(data, dict) or set(data) - set(INPUT_LISTS) - {"redirect"}:
+        raise BadInputs(path)
+    for key in INPUT_LISTS:
+        values = data.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise BadInputs(path)
+        getattr(args, key).extend(values)
+    pairs = data.get("redirect", [])
+    if not isinstance(pairs, list) or not all(
+        isinstance(p, list) and len(p) == 2 and all(isinstance(v, str) for v in p) for p in pairs
+    ):
+        raise BadInputs(path)
+    args.redirect.extend(pairs)
+
+
 def run(args):
+    try:
+        for path in args.inputs:
+            load_inputs(args, path)
+    except Unreadable as error:
+        print(f"check_seo: cannot read {error}", file=sys.stderr)
+        return 2
+    except BadInputs:
+        print("check_seo: --inputs file is not a JSON object of the documented keys", file=sys.stderr)
+        return 2
+    for pattern in args.html_glob:
+        matched = sorted(glob.glob(pattern))
+        if not matched:
+            print("check_seo: --html-glob matched no files", file=sys.stderr)
+            return 2
+        args.html.extend(matched)
     pages = [(p, True) for p in args.html] + [(p, False) for p in args.fragment]
     known = {p for p, _ in pages}
     for path in args.noindex_ok:
         if path not in known:
-            print(f"check_seo: --noindex-ok {path} is not a --html or --fragment file", file=sys.stderr)
+            print(f"check_seo: --noindex-ok {CONTROL.sub('?', path)} is not a --html or --fragment file", file=sys.stderr)
             return 2
     for raw in args.unlisted:
         if raw not in args.url:
-            print(f"check_seo: --unlisted {raw} is not a --url path", file=sys.stderr)
+            print(f"check_seo: --unlisted {CONTROL.sub('?', raw)} is not a --url path", file=sys.stderr)
             return 2
     findings = []
     try:
@@ -803,7 +886,8 @@ def run(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for flag in ("--html", "--fragment", "--noindex-ok", "--robots", "--sitemap"):
+    parser.add_argument("--html-glob", action="append", default=[], metavar="PATTERN")
+    for flag in ("--html", "--fragment", "--noindex-ok", "--robots", "--sitemap", "--inputs"):
         parser.add_argument(flag, action="append", default=[], metavar="FILE")
     for flag in ("--url", "--unlisted", "--removed"):
         parser.add_argument(flag, action="append", default=[], metavar="PATH")

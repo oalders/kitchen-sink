@@ -108,10 +108,10 @@ for m in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', htm
 done
 ```
 
-**Run the mechanical checks** on the default-UA pages. `/seo-review`'s script decides JSON-LD validity, canonical presence and form, and absolute social URLs; its docstring lists the rest. Exit 1 means findings, not failure.
+**Run the mechanical checks** on the default-UA pages. `/seo-review`'s script decides JSON-LD validity, canonical presence and form, and absolute social URLs; the `CODES` table at its top names the rest. Exit 1 means findings, not failure; on exit 2 (no page was fetched, or one can't be read), report the stderr line and carry on.
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py $(printf -- '--html %s ' "$CORPUS"/default*.html)
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py --html-glob "$CORPUS/default*.html"
 ```
 
 **Flag if the site is geo-personalized.** If the homepage varies by requesting IP, crawler-facing content is non-deterministic across crawls. Note it explicitly — it undermines every other entity signal on the page.
@@ -144,10 +144,13 @@ Task(general-purpose):
 
     ## Mechanical Checks
     [Diff mode only] Run once, before the checklist, on the changed page
-    files: `--html` for a whole page, `--fragment` for a layout or partial.
-    Exit 1 means findings, not failure.
+    files. With the Write tool, write a JSON object to a new file under the
+    session scratchpad (else `$TMPDIR`): `html` lists the whole pages,
+    `fragment` the layouts and partials. A file name from the diff goes in
+    that file only, never on a command line. Exit 1 means findings, not
+    failure; on exit 2, report the stderr line and carry on.
 
-      python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py [--html FILE]... [--fragment FILE]...
+      python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py --inputs YOUR_FILE
 
     Relay the `jsonld-*`, `canonical-*`, `og-relative-url` and `noindex`
     findings under the script's severity, with Critical as Important; leave

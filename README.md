@@ -237,7 +237,7 @@ SEO-focused review for changes affecting search visibility and social sharing:
 - Structured data (JSON-LD schema type, required properties, valid JSON)
 - Crawlability (sitemap entries, `robots.txt`, server-rendered content)
 - Reviews a diff, or audits a live site from fetched pages
-- Spawns `general-purpose`, which runs the mechanical checks in `/seo-review`'s script and a judgement checklist
+- Spawns `general-purpose`
 - Run alongside `/geo-review` for full search + answer-engine coverage
 
 #### /test-value-review
