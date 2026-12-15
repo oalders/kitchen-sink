@@ -52,10 +52,10 @@ If the user is running diff mode and the site hasn't had a site-mode pass in the
 
 ## Step 2a: Diff Mode — Capture the Change
 
-Check conversation context first. If not available:
+Check conversation context first. If not available, run separately; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 
 ```bash
-git rev-parse origin/main
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 git diff --stat BASE_SHA..HEAD_SHA
 ```
@@ -108,6 +108,12 @@ for m in re.findall(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', htm
 done
 ```
 
+**Run the mechanical checks** on the default-UA pages. `/seo-review`'s script decides JSON-LD validity, canonical presence and form, and absolute social URLs; its docstring lists the rest. Exit 1 means findings, not failure.
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py $(printf -- '--html %s ' "$CORPUS"/default*.html)
+```
+
 **Flag if the site is geo-personalized.** If the homepage varies by requesting IP, crawler-facing content is non-deterministic across crawls. Note it explicitly — it undermines every other entity signal on the page.
 
 ---
@@ -133,7 +139,19 @@ Task(general-purpose):
     [Brief summary]
 
     ## Inputs
-    [Git range for diff mode, or geo-corpus paths + extracted JSON-LD for site mode]
+    [Git range for diff mode, or geo-corpus paths + extracted JSON-LD +
+    check_seo.py findings for site mode]
+
+    ## Mechanical Checks
+    [Diff mode only] Run once, before the checklist, on the changed page
+    files: `--html` for a whole page, `--fragment` for a layout or partial.
+    Exit 1 means findings, not failure.
+
+      python3 ${CLAUDE_PLUGIN_ROOT}/commands/seo-review/check_seo.py [--html FILE]... [--fragment FILE]...
+
+    Relay the `jsonld-*`, `canonical-*`, `og-relative-url` and `noindex`
+    findings under the script's severity, with Critical as Important; leave
+    the rest to `/seo-review`. Don't re-check those by hand.
 
     ## Checklist
     [Sections A–H below. Run ALL of them. In diff mode, section A is
@@ -244,7 +262,6 @@ Also check: **is the strongest description on the site actually deployed where i
 - `FAQPage` on genuine Q&A content; `HowTo` on step-by-step guides?
 - `Person` on author pages with `sameAs`?
 - `BreadcrumbList` for hierarchical context?
-- JSON-LD parses as valid JSON?
 - Schema content matches visible content (no cloaking)?
 - No conflicting or duplicate types on the same page?
 - Entity references connect across pages via `@id` (see A2)?
@@ -255,11 +272,11 @@ Also check: **is the strongest description on the site actually deployed where i
 
 *Site mode. These defects are invisible in source review.*
 
-- `og:image` and other social URLs **absolute**, not relative? Many scrapers won't resolve relative paths.
+- Any `og-relative-url` finding from the mechanical checks? Many scrapers won't resolve relative paths.
 - Templating or markdown syntax leaking as literal text (`</submit/event>`, unrendered `{{ }}`, raw autolinks)?
 - Content varying by requesting IP, session, or A/B bucket? Flag as non-deterministic entity signal.
 - Crawler-UA responses matching the default response (from Step 2b)?
-- Canonical present and pointing at the version you want cited?
+- Canonical pointing at the version you want cited?
 - No duplicate content across URLs splitting citation signal?
 
 ---
@@ -361,7 +378,7 @@ A site can be Excellent on extraction and Poor on entity. That combination means
 - Test the entity *graph*, not the presence of a schema type
 - Apply the brand-removal test to every description
 - Check rendered output, not just source
-- Verify JSON-LD parses and matches visible content
+- Run the mechanical checks, and verify JSON-LD matches visible content
 - Treat citation-worthiness (sources, original data, named authors, dates) as first-class
 - Flag anything you cannot verify from the inputs you were given
 

@@ -22,9 +22,9 @@ Don't use when:
 
 ### 1. Get Git SHAs and Design Source
 
-Check conversation context first. If not available:
+Check conversation context first. If not available, run separately; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 ```bash
-git rev-parse origin/main
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
 
