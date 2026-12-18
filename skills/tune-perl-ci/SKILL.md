@@ -309,7 +309,7 @@ test_macos:
 
 ### 8. SHA-pin every `uses:` ref
 
-**What:** apply `kitchen-sink:pin-gh-actions` to the whole of every in-scope workflow, including its `.github/dependabot.yml` step; the workflow and Dependabot edits go in this transform's one commit.
+**What:** apply `kitchen-sink:pin-gh-actions` to the whole of every in-scope workflow, including its `.github/dependabot.yml` step; the workflow and Dependabot edits go in this transform's one commit. Load that skill with the Skill tool; it prints `Base directory for this skill: <dir>`, the `<skill base dir>` of its `pin_actions.py`.
 
 **Why:** a tag can be moved to different code after review; a SHA cannot. Transform 6 already writes a pinned `setup-cpm`, so this catches every other ref.
 
