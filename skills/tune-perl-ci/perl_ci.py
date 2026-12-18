@@ -37,9 +37,10 @@ this transform's verify.
   4  `on.push.branches` becomes a one-entry list of the default branch, added
      when missing; an empty `push:` becomes a mapping. No `push` trigger:
      unchanged; already exactly [default branch], in any shape: unchanged.
-     Skipped: `on:` is a scalar or list naming push, push has
+     Otherwise skipped: `on:` is a scalar or list naming push, push has
      `branches-ignore`, push filters tags or paths with no `branches`, push
-     is a flow mapping or in one, `branches` is empty, a mapping or a block
+     is a flow mapping or in one, `branches` is empty (`[]` runs no push), a
+     mapping or a block
      list whose first entry is not a plain `- value` line, or no default
      branch resolves. Other triggers are never touched.
   5  When there is no top-level `concurrency:`, one with
@@ -70,7 +71,9 @@ failure:
      each step whose `run:` has a line starting with `cpm install` (shell
      comments dropped) comes after a `perl-actions/setup-cpm` step with
      `version: compat` in the same job; no such line in a macOS-only or
-     Windows-only job passes `--with-develop`
+     Windows-only job passes `--with-develop`; only a line starting with
+     `cpm install` counts, so `x && cpm install` or `sudo cpm install` is
+     not seen
   7  no macOS-only or Windows-only job lists a perl-version below 5.24
 
 summary takes the transforms' commit SHAs and prints
@@ -296,7 +299,7 @@ def plan_4(text, root, branch, p):
         first, last = branches.value[0], branches.value[-1]
         item_prefix(text, first)
         p.ops.append((first.start_mark.index, line_end(text, last.end_mark.index), b))
-    elif isinstance(branches, yaml.SequenceNode) or (isinstance(branches, yaml.ScalarNode) and branches.value):
+    elif isinstance(branches, (yaml.SequenceNode, yaml.ScalarNode)) and branches.value:  # `[]` runs no push, so it skips
         p.ops.append((branches.start_mark.index, branches.end_mark.index, f"[{b}]"))
     else:
         raise Skip("on.push.branches is empty or a mapping; left as is")

@@ -196,6 +196,10 @@ Transform 9's reported items are the entries the drift rule in the `check_workfl
    "no Perl workflows found" if the list is empty.
 2. For each transform in order [1..9]:
      a. For transforms 6 and 8, compute the diff each in-scope file would get.
+        A file that fails `perl_ci.py verify 6` with nothing for transform 6
+        to convert (e.g. a hand-written `cpm install` with no setup-cpm and no
+        install-with-* step) is a skipped file, listed with verify 6's failure
+        lines; continue.
      b. For transforms 1–5 and 7, run `python3 <skill base dir>/perl_ci.py transform <t> --file <file>`
         on each in-scope file; it writes the file itself. Its `action` is `edit`
         for a changed file, `unchanged` for a conformant one, and `skip` for a
@@ -213,8 +217,8 @@ Transform 9's reported items are the entries the drift rule in the `check_workfl
      e. Stage the changed files and commit with `workflow: <transform description>`.
 3. Apply tune-gh-actions-timeouts inline to every in-scope file (its own
    verification and single commit).
-4. Report the line `python3 <skill base dir>/perl_ci.py summary <SHA>...`
-   prints for the nine transforms' commit SHAs, then those SHAs, then any skipped
+4. Report the `summary` line (`python3 <skill base dir>/perl_ci.py summary <SHA>...`
+   for the nine transforms' commit SHAs), then the commit SHAs, then any skipped
    files with reason, then the transform warnings, then transform 9's
    reported items, then the timeouts step's report and SHA on
    their own lines.

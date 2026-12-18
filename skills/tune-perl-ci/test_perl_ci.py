@@ -208,11 +208,20 @@ class PerlCI(unittest.TestCase):
             "on:\n  push: {branches: ['*']}\n": "not a block mapping",
             "on:\n  push:\n    branches:\n": "empty or a mapping",
             "on:\n  push:\n    branches:\n      - [x]\n": "not a plain `- value` line",
+            "on:\n  push:\n    branches: []\n": "empty or a mapping",
+            "on:\n  push:\n    branches: {a: b}\n": "empty or a mapping",
         }
         for on, reason in cases.items():
             v, out = self.apply(4, on + "jobs: {}\n")
             self.assertEqual((v["action"], out), ("skip", on + "jobs: {}\n"), on)
             self.assertIn(reason, v["reason"])
+
+    def test_4_leaves_branches_already_the_default(self):
+        for on in ("on:\n  push:\n    branches:\n      - main\n", "on:\n  push:\n    branches: [main]\n"):
+            v, out = self.apply(4, on + "jobs: {}\n")
+            self.assertEqual((v["action"], out), ("unchanged", on + "jobs: {}\n"), on)
+        _, out = self.apply(4, "on:\n  push:\n    branches: main\njobs: {}\n")  # a scalar is not a list, as verify 4 sees it
+        self.assertIn("    branches: [main]\n", out)
 
     def test_4_quotes_a_branch_yaml_would_retype(self):
         _, out = self.apply(4, "on:\n  push:\njobs: {}\n", branch="true")
@@ -245,9 +254,11 @@ class PerlCI(unittest.TestCase):
         self.assert_idempotent(5)
 
     def test_5_appends_when_on_is_the_last_key(self):
-        _, out = self.apply(5, "jobs: {}\non: push")
-        self.assertEqual(out, "jobs: {}\non: push\n\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n")
-        self.assert_idempotent(5)
+        appended = "\n\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n"
+        for end in ("", "\n"):
+            _, out = self.apply(5, "jobs: {}\non: push" + end)
+            self.assertEqual(out, "jobs: {}\non: push" + appended, repr(end))
+            self.assert_idempotent(5)
 
     def test_5_skips_a_flow_style_workflow(self):
         v, out = self.apply(5, "{on: push, jobs: {}}\n")
@@ -282,6 +293,12 @@ class PerlCI(unittest.TestCase):
         v, out = self.apply(7, text)
         self.assertEqual(v["action"], "skip")
         self.assertEqual(out, text)
+
+    def test_7_skips_an_entry_to_remove_that_is_not_a_plain_item_line(self):
+        text = MACOS.format(os="[macos-latest]", perls="\n          -\n            5.22\n          - '5.30'")
+        v, out = self.apply(7, text)
+        self.assertEqual((v["action"], out), ("skip", text))
+        self.assertIn("not a plain `- value` line", v["reason"])
 
     # Safety
 
@@ -354,6 +371,19 @@ class PerlCI(unittest.TestCase):
     def test_verify_6_counts_only_a_line_starting_with_cpm_install(self):
         text = "jobs:\n  t:\n    runs-on: macos-14\n    steps:\n      - run: |\n          echo cpm install --with-develop\n          # cpm install\n"
         self.assertEqual(self.verify(6, text), [])
+
+    def test_verify_6_failure_cases(self):
+        setup = "      - uses: perl-actions/setup-cpm@x\n        with:\n          version: {v}\n"
+        cases = {
+            "jobs:\n  a:\n    steps:\n" + setup.format(v="compat") + "  b:\n    steps:\n      - run: cpm install\n": "job `b` steps[0]: cpm install has no earlier",
+            "jobs:\n  t:\n    steps:\n      - run: cpm install\n" + setup.format(v="compat"): "cpm install has no earlier",
+            "jobs:\n  t:\n    steps:\n" + setup.format(v="latest") + "      - run: cpm install\n": "cpm install has no earlier",
+            "jobs:\n  t:\n    runs-on: macos-14\n    steps:\n" + setup.format(v="compat") + "      - run: |\n          cpm install -g \\\n            --with-develop\n": "passes --with-develop",
+        }
+        for text, rule in cases.items():
+            failures = self.verify(6, text)
+            self.assertEqual(len(failures), 1, text)
+            self.assertIn(rule, failures[0])
 
     def test_verify_cli_exit_1_lists_failures(self):
         self.write("jobs:\n  t:\n    strategy:\n      matrix: {}\n")
