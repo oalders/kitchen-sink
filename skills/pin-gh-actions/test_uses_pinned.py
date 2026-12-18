@@ -7,39 +7,24 @@ Agents copy the templates in the repo's Markdown verbatim, so a tag pin
 there spreads to every repo they touch. Scans every *.md outside docs/
 (historical plans) and .git, plus .github/workflows/*.yml and *.yaml.
 It checks pin shape only, not that each SHA matches its tag: that needs
-the network and is the skill's Verify step.
+the network and is `pin_actions.py verify`.
 """
 
 import glob
 import os
-import re
+import sys
 import tempfile
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Anchored at line start so prose such as "`uses:` at job level" is ignored.
-USES = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)(.*)$")
-QUOTED = re.compile(r"""^(["'])(.*)\1$""")
-PINNED = re.compile(r"@[0-9a-f]{40}$")
-VERSION_COMMENT = re.compile(r"^\s+#\s*\S+")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from pin_actions import pinned_shape, uses_lines  # noqa: E402
 
 
 def unpinned(path):
-    bad = []
-    with open(path, encoding="utf-8") as fh:
-        for lineno, line in enumerate(fh, 1):
-            m = USES.match(line)
-            if not m:
-                continue
-            ref = m.group(1)
-            q = QUOTED.match(ref)
-            if q:
-                ref = q.group(2)
-            if ref.startswith(("./", "docker://")):
-                continue
-            if not (PINNED.search(ref) and VERSION_COMMENT.match(m.group(2))):
-                bad.append(f"{os.path.relpath(path, ROOT)}:{lineno}: {line.strip()}")
-    return bad
+    rel = os.path.relpath(path, ROOT)
+    return [f"{rel}:{n}: {value}" for n, value, comment in uses_lines(path) if not pinned_shape(value, comment)]
 
 
 def scanned_paths():
@@ -74,7 +59,7 @@ class TestUsesPinned(unittest.TestCase):
             bad = unpinned(fh.name)
         finally:
             os.unlink(fh.name)
-        self.assertEqual([b.split(": ", 1)[1] for b in bad], [lines[0].strip(), lines[1].strip()])
+        self.assertEqual([b.split(":")[1] for b in bad], ["1", "2"])
 
 
 if __name__ == "__main__":
