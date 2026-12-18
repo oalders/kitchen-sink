@@ -12,7 +12,7 @@ Wrapper around `superpowers:requesting-code-review` that avoids permission promp
 
 When user requests code review:
 1. Check conversation context for commit SHAs (they're usually visible in recent git output)
-2. If not in context, run separate git commands (not compound commands)
+2. If not in context, run separate commands (not compound commands)
 3. Invoke a general-purpose reviewer with the template
 
 ## Getting Git SHAs Without Prompts
@@ -310,8 +310,7 @@ Step 8: Check for /monitor-ci (pick the first that applies)
 
 ## Integration with Permissions
 
-This skill works because:
-- `Bash(git rev-parse:*)` is typically already allowed
+This skill avoids prompts because:
 - Separate commands don't need complex shell parsing
 - Reading conversation context needs no permissions
 

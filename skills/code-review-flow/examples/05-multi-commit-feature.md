@@ -25,6 +25,7 @@ Status: (clean)
 python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
 git log --oneline <merge-base>..HEAD
 ```
+`<merge-base>` is the SHA the script printed.
 
 Output:
 ```
