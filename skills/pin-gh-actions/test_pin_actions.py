@@ -135,14 +135,32 @@ class PinActionsTest(unittest.TestCase):
         self.assertNotIn("replacement", rec)
         self.assertIn("report", rec)
 
+    def test_branch_with_no_release_or_semver_tag_is_reported(self):
+        repos = {"o/r": {"tags": {"stable": A}, "heads": {"main": A}}}
+        (rec,) = self.classify("o/r@main", repos=repos)
+        self.assertEqual(rec["kind"], "branch")
+        self.assertNotIn("replacement", rec)
+        self.assertIn("no valid release", rec["report"])
+
     def test_missing_ref_and_missing_repo(self):
-        (ref, repo) = self.classify("o/r@nope", "gone/r@v1")
+        (ref, repo, again) = self.classify("o/r@nope", "gone/r@v1", "gone/r@v1")
         self.assertEqual((ref["kind"], repo["kind"]), ("missing", "missing"))
-        self.assertNotEqual(ref["report"].split(": ", 1)[1], repo["report"].split(": ", 1)[1])
+        self.assertIn("neither a tag nor a branch", ref["report"])
+        self.assertIn("repository does not exist", repo["report"])
+        self.assertEqual(again["report"], repo["report"].replace(":2:", ":3:"))
+        self.assertEqual(sum(c[2].startswith("repos/gone/") for c in self.gh.calls), 1)
+
+    def test_reusable_workflow_path_is_classified_and_verified(self):
+        repos = {"o/.github": {"tags": {"v1": A}}}
+        (rec,) = self.classify("o/.github/.github/workflows/x.yml@v1", repos=repos)
+        self.assertEqual(rec["replacement"], f"o/.github/.github/workflows/x.yml@{A} # v1")
+        self.write_dependabot("github-actions")
+        code, recs = self.run_main("verify", "wf.yml", repos=repos, lines=[rec["replacement"]])
+        self.assertEqual((code, recs), (0, []))
 
     def test_invalid_emits_no_ref_text_and_calls_nothing(self):
-        recs = self.classify("o/r@$(evil)", f"o/r@{A} # v1;evil", "o/r/../evil@v1")
-        self.assertEqual([sorted(r) for r in recs], [["file", "kind", "line", "report"]] * 3)
+        recs = self.classify("o/r@$(evil)", f"o/r@{A} # v1;evil", "o/r/../evil@v1", "o/../evil@v1", "o/r/./evil@v1")
+        self.assertEqual([sorted(r) for r in recs], [["file", "kind", "line", "report"]] * 5)
         self.assertEqual({r["kind"] for r in recs}, {"invalid"})
         self.assertFalse(any("evil" in r["report"] for r in recs))
         self.assertEqual(self.gh.calls, [])
@@ -155,29 +173,55 @@ class PinActionsTest(unittest.TestCase):
     def test_tag_listing_is_fetched_once(self):
         self.classify("o/r@v7", "o/r@v7", f"o/r@{A}")
         self.assertEqual(sum("repos/o/r/tags" in c for c in self.gh.calls), 1)
+        self.assertIn(["gh", "api", "repos/o/r/commits/refs/tags/v7", "--jq", ".sha"], self.gh.calls)
+        tags_call = ["gh", "api", "--paginate", "repos/o/r/tags", "--jq", ".[] | [.name, .commit.sha] | @tsv"]
+        self.assertIn(tags_call, self.gh.calls)
 
     def test_gh_failure_exits_2_with_no_output(self):
         code, recs = self.run_main("classify", "wf.yml", lines=["o/r@v7", "broken/r@v1"])
         self.assertEqual((code, recs), (2, []))
 
+    def test_gh_not_installed_is_a_gh_failure(self):
+        def run(*_, **__):
+            raise FileNotFoundError("gh")
+
+        err = io.StringIO()
+        with open("wf.yml", "w", encoding="utf-8") as fh:
+            fh.write("- uses: o/r@v7\n")
+        with contextlib.redirect_stderr(err):
+            code = pin_actions.main(["classify", "wf.yml"], pin_actions.Resolver(run))
+        self.assertEqual((code, err.getvalue()), (2, "pin_actions: gh api failed\n"))
+
+    def write_dependabot(self, ecosystem, name="dependabot.yml"):
+        os.makedirs(".github", exist_ok=True)
+        with open(f".github/{name}", "w", encoding="utf-8") as fh:
+            fh.write(f"version: 2\nupdates:\n  - package-ecosystem: {ecosystem}\n    directory: /\n")
+
     def test_verify(self):
-        os.makedirs(".github")
-        with open(".github/dependabot.yml", "w", encoding="utf-8") as fh:
-            fh.write("version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n")
+        self.write_dependabot("github-actions")
         code, recs = self.run_main("verify", "wf.yml", lines=[f"o/r@{A} # v7.0.1"])
         self.assertEqual((code, recs), (0, []))
         lines = [f"o/r@{B} # v7.0.1", f"o/r@{A} # v1;evil", "o/r@v7"]
         code, recs = self.run_main("verify", "wf.yml", lines=lines)
         self.assertEqual(code, 1)
         self.assertEqual([r["line"] for r in recs], [1, 2, 3])
+        for rec, word in zip(recs, ["does not resolve", "fails validation", "not pinned"]):
+            self.assertIn(word, rec["report"])
         self.assertFalse(any("evil" in r["report"] for r in recs))
 
     def test_verify_requires_dependabot_github_actions_entry(self):
-        os.makedirs(".github")
-        with open(".github/dependabot.yml", "w", encoding="utf-8") as fh:
-            fh.write("version: 2\nupdates:\n  - package-ecosystem: pip\n    directory: /\n")
+        self.write_dependabot("pip")
         code, recs = self.run_main("verify", "wf.yml", lines=[f"o/r@{A} # v7.0.1"])
-        self.assertEqual((code, [r["file"] for r in recs]), (1, [".github/dependabot.yml"]))
+        self.assertEqual((code, [(r["file"], r["line"]) for r in recs]), (1, [(".github/dependabot.yml", None)]))
+
+    def test_verify_fails_without_dependabot_file(self):
+        code, recs = self.run_main("verify", "wf.yml", lines=[f"o/r@{A} # v7.0.1"])
+        self.assertEqual((code, [(r["file"], r["line"]) for r in recs]), (1, [(".github/dependabot.yml", None)]))
+
+    def test_verify_accepts_dependabot_yaml_extension(self):
+        self.write_dependabot("github-actions", name="dependabot.yaml")
+        code, recs = self.run_main("verify", "wf.yml", lines=[f"o/r@{A} # v7.0.1"])
+        self.assertEqual((code, recs), (0, []))
 
     def test_latest(self):
         code, recs = self.run_main("latest", "o/r")
