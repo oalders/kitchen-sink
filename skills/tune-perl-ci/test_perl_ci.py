@@ -135,13 +135,21 @@ class PerlCI(unittest.TestCase):
 
     def test_2_keeps_single_quotes_and_compares_numerically(self):
         _, out = self.apply(2, MACOS.format(os="[macos-latest]", perls="['5.36', '5.38', '5.40', '5.42']"))
-        self.assertIn("'5.42', '5.44']", out)
+        self.assertIn("        perl-version: ['5.36', '5.38', '5.40', '5.42', '5.44']\n", out)
 
     def test_2_targets_a_matrix_with_any_macos_entry(self):
         v, out = self.apply(2, MACOS.format(os="[ubuntu-latest, macos-latest]", perls='["5.34"]'))
         self.assertEqual(v["action"], "edit")
-        v, out = self.apply(2, MACOS.format(os="[windows-latest]", perls='["5.34"]'))
-        self.assertEqual(v["action"], "unchanged")
+        self.assertIn('perl-version: ["5.34", "5.36", "5.38", "5.40", "5.42", "5.44"]\n', out)
+        text = MACOS.format(os="[windows-latest]", perls='["5.34"]')
+        v, out = self.apply(2, text)
+        self.assertEqual((v["action"], out), ("unchanged", text))
+
+    def test_2_skips_a_block_list_ending_in_a_non_scalar(self):
+        text = MACOS.format(os="[macos-latest]", perls='\n          - "5.34"\n          - {v: "5.30"}')
+        v, out = self.apply(2, text)
+        self.assertEqual((v["action"], out), ("skip", text))
+        self.assertIn("not a plain `- value` line", v["reason"])
 
     def test_2_warns_on_a_perl_version_expression(self):
         v, _ = self.apply(2, MACOS.format(os="[macos-latest]", perls="${{ fromJSON(inputs.perls) }}"))
@@ -190,8 +198,21 @@ class PerlCI(unittest.TestCase):
             self.assertEqual(v["action"], "skip", on)
             self.assertIn(reason, v["reason"])
             self.assertEqual(out, on + "jobs: {}\n")
-        for on in ("on: pull_request\n", "on:\n  workflow_dispatch:\n"):
+        for on in ("on: pull_request\n", "on:\n  workflow_dispatch:\n", "on: {push: {branches: [main]}}\n"):
             self.assertEqual(self.apply(4, on + "jobs: {}\n")[0]["action"], "unchanged")
+
+    def test_4_skips_shapes_it_cannot_edit(self):
+        cases = {
+            "on: {push, pull_request}\n": "not followed by a colon",
+            "on: {push: {branches: ['*']}}\n": "not a block mapping",
+            "on:\n  push: {branches: ['*']}\n": "not a block mapping",
+            "on:\n  push:\n    branches:\n": "empty or a mapping",
+            "on:\n  push:\n    branches:\n      - [x]\n": "not a plain `- value` line",
+        }
+        for on, reason in cases.items():
+            v, out = self.apply(4, on + "jobs: {}\n")
+            self.assertEqual((v["action"], out), ("skip", on + "jobs: {}\n"), on)
+            self.assertIn(reason, v["reason"])
 
     def test_4_quotes_a_branch_yaml_would_retype(self):
         _, out = self.apply(4, "on:\n  push:\njobs: {}\n", branch="true")
@@ -211,7 +232,7 @@ class PerlCI(unittest.TestCase):
     def test_no_default_branch_skips_4_and_fails_verify_4(self):
         self.git("init", "-q", "-b", "trunk")
         v, _ = self.apply(4, LINUX, branch=None)
-        self.assertEqual((v["action"], v["reason"]), ("skip", "no default branch found; pass --default-branch"))
+        self.assertEqual((v["action"], v["reason"]), ("skip", "no default branch found; left as is"))
         code, _, err = self.cli("verify", "4", self.path)
         self.assertEqual(code, 2)
         self.assertIn("no default branch", err)
@@ -223,6 +244,15 @@ class PerlCI(unittest.TestCase):
         self.assertEqual(out, "name: x\non:\n  push:\n\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\njobs: {}\n")
         self.assert_idempotent(5)
 
+    def test_5_appends_when_on_is_the_last_key(self):
+        _, out = self.apply(5, "jobs: {}\non: push")
+        self.assertEqual(out, "jobs: {}\non: push\n\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n")
+        self.assert_idempotent(5)
+
+    def test_5_skips_a_flow_style_workflow(self):
+        v, out = self.apply(5, "{on: push, jobs: {}}\n")
+        self.assertEqual((v["action"], out), ("skip", "{on: push, jobs: {}}\n"))
+
     def test_5_leaves_existing_concurrency(self):
         v, _ = self.apply(5, "on: push\nconcurrency: ci\njobs: {}\n")
         self.assertEqual(v["action"], "skip")
@@ -233,10 +263,10 @@ class PerlCI(unittest.TestCase):
 
     def test_7_trims_macos_only_block_and_flow_lists(self):
         _, out = self.apply(7, MACOS.format(os="[macos-latest]", perls="\n          - '5.22'\n          - '5.24'\n          - 5.8"))
-        self.assertIn("perl-version: \n          - '5.24'\n", out)
-        self.assertNotIn("5.22", out)
-        self.assertNotIn("5.8", out)
+        self.assertEqual(out, MACOS.format(os="[macos-latest]", perls="\n          - '5.24'"))
         self.assert_idempotent(7)
+        _, out = self.apply(7, MACOS.format(os="[macos-latest]", perls="\n          - [5.10]\n          - '5.22'\n          - '5.24'"))
+        self.assertEqual(out, MACOS.format(os="[macos-latest]", perls="\n          - [5.10]\n          - '5.24'"))
         _, out = self.apply(7, "jobs:\n  w:\n    runs-on: windows-latest\n    strategy:\n      matrix:\n        perl-version: [5.10, '5.30']\n")
         self.assertIn("perl-version: ['5.30']", out)
 
@@ -288,20 +318,23 @@ class PerlCI(unittest.TestCase):
     def test_verify_rows(self):
         cpm = "- uses: perl-actions/setup-cpm@x\n        with:\n          version: compat\n      - run: cpm install -g {args}\n"
         cases = {
-            1: ("jobs:\n  t:\n    strategy:\n      fail-fast: false\n      matrix: {}\n", "jobs:\n  t:\n    strategy:\n      matrix: {}\n"),
-            2: (MACOS.format(os="[macos-14]", perls="[5.36, 5.38, 5.40, 5.42, 5.44]"), MACOS.format(os="[macos-14]", perls="[5.36]")),
-            3: ("jobs:\n  t:\n    container: perldocker/perl-tester:5.44\n", "jobs:\n  t:\n    container: perldocker/perl-tester:5.42\n"),
-            4: ("on:\n  push:\n    branches: [main]\njobs: {}\n", "on:\n  push:\n    branches: [main, dev]\njobs: {}\n"),
-            5: ("concurrency:\n  group: g\n  cancel-in-progress: true\njobs: {}\n", "concurrency:\n  group: g\njobs: {}\n"),
+            1: ("jobs:\n  t:\n    strategy:\n      fail-fast: false\n      matrix: {}\n", "jobs:\n  t:\n    strategy:\n      matrix: {}\n", "lacks fail-fast: false"),
+            2: (MACOS.format(os="[macos-14]", perls="[5.36, 5.38, 5.40, 5.42, 5.44]"), MACOS.format(os="[macos-14]", perls="[5.36]"), "perl-version lacks"),
+            3: ("jobs:\n  t:\n    container: perldocker/perl-tester:5.44\n", "jobs:\n  t:\n    container: perldocker/perl-tester:5.42\n", "literal tag other than 5.44"),
+            4: ("on:\n  push:\n    branches: [main]\njobs: {}\n", "on:\n  push:\n    branches: [main, dev]\njobs: {}\n", "not exactly the default branch"),
+            5: ("concurrency:\n  group: g\n  cancel-in-progress: true\njobs: {}\n", "concurrency:\n  group: g\njobs: {}\n", "cancel-in-progress: true"),
             6: (
                 "jobs:\n  t:\n    runs-on: macos-14\n    steps:\n      " + cpm.format(args="--with-test"),
                 "jobs:\n  t:\n    runs-on: macos-14\n    steps:\n      " + cpm.format(args="--with-develop"),
+                "passes --with-develop",
             ),
-            7: (MACOS.format(os="[macos-14]", perls="[5.24]"), MACOS.format(os="[windows-2022]", perls="[5.22, 5.24]")),
+            7: (MACOS.format(os="[macos-14]", perls="[5.24]"), MACOS.format(os="[windows-2022]", perls="[5.22, 5.24]"), "below 5.24"),
         }
-        for n, (good, bad) in cases.items():
+        for n, (good, bad, rule) in cases.items():
             self.assertEqual(self.verify(n, good), [], n)
-            self.assertEqual(len(self.verify(n, bad)), 1, n)
+            failures = self.verify(n, bad)
+            self.assertEqual(len(failures), 1, n)
+            self.assertIn(rule, failures[0])
 
     def test_verify_6_flags_leftover_and_unprepared_cpm_steps(self):
         text = "jobs:\n  t:\n    steps:\n      - uses: perl-actions/install-with-cpanm@v1\n      - run: cpm install\n"
@@ -309,9 +342,18 @@ class PerlCI(unittest.TestCase):
             self.verify(6, text),
             [
                 "`ci.yml`: job `t` steps[0]: install-with-cpm or install-with-cpanm step remains",
-                "`ci.yml`: job `t` steps[1]: cpm install does not follow a setup-cpm step with version: compat",
+                "`ci.yml`: job `t` steps[1]: cpm install has no earlier setup-cpm step with version: compat",
             ],
         )
+
+    def test_verify_6_needs_an_earlier_setup_not_an_adjacent_one(self):
+        setup = "jobs:\n  t:\n    steps:\n      - uses: perl-actions/setup-cpm@x\n        with:\n          version: compat\n"
+        self.assertEqual(self.verify(6, setup + "      - run: perl -v\n      - run: cpm install\n"), [])
+        self.assertEqual(self.verify(6, setup + "      - run: cpm install -g\n      - run: |\n          cd sub\n          cpm install\n"), [])
+
+    def test_verify_6_counts_only_a_line_starting_with_cpm_install(self):
+        text = "jobs:\n  t:\n    runs-on: macos-14\n    steps:\n      - run: |\n          echo cpm install --with-develop\n          # cpm install\n"
+        self.assertEqual(self.verify(6, text), [])
 
     def test_verify_cli_exit_1_lists_failures(self):
         self.write("jobs:\n  t:\n    strategy:\n      matrix: {}\n")

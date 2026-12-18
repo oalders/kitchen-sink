@@ -30,23 +30,30 @@ this transform's verify.
      `matrix.perl-version` list gains each of 5.36, 5.38, 5.40, 5.42, 5.44 it
      lacks (compared as major.minor numbers), appended in order, single-quoted
      if the list's first entry is, else double-quoted. A perl-version that is
-     not a list is left as is, with a warning.
+     not a list is left as is, with a warning. A block list whose last entry
+     is not a plain `- value` line skips the file.
   3  A perl-tester image whose tag is a literal major.minor version becomes
      `perldocker/perl-tester:5.44`; other tags, such as `${{ ... }}`, are left.
   4  `on.push.branches` becomes a one-entry list of the default branch, added
      when missing; an empty `push:` becomes a mapping. No `push` trigger:
-     unchanged. Skipped: `on:` is a scalar or list naming push, push has
-     `branches-ignore`, push filters tags or paths with no `branches`, or no
-     default branch resolves. Other triggers are never touched.
+     unchanged; already exactly [default branch], in any shape: unchanged.
+     Skipped: `on:` is a scalar or list naming push, push has
+     `branches-ignore`, push filters tags or paths with no `branches`, push
+     is a flow mapping or in one, `branches` is empty, a mapping or a block
+     list whose first entry is not a plain `- value` line, or no default
+     branch resolves. Other triggers are never touched.
   5  When there is no top-level `concurrency:`, one with
      `group: ${{ github.workflow }}-${{ github.ref }}` and
-     `cancel-in-progress: true` goes directly after the `on:` block. An
-     existing one is left: unchanged if it passes verify 5, else skipped.
+     `cancel-in-progress: true` goes directly after the `on:` block, at the
+     end of the file when `on:` is the last key. An existing one is left:
+     unchanged if it passes verify 5, else skipped. A flow-style workflow is
+     skipped.
   7  A job is macOS-only (Windows-only) when `runs-on:` starts with `macos-`
      (`windows-`), or is `${{ matrix.os }}` and every `matrix.os` entry does.
      Its perl-version entries below 5.24 are removed. A `matrix.os` mixing such
      an entry with others gets a warning and no edit; a job whose every entry
-     is below 5.24 skips the file.
+     is below 5.24 skips the file, as does a block entry to remove that is
+     not a plain `- value` line. Entries that are not scalars are kept.
 
 The default branch is --default-branch, else `git symbolic-ref --short
 refs/remotes/origin/HEAD` without `origin/`, else `master` when
@@ -60,9 +67,10 @@ failure:
   4  where transform 4 applies, `on.push.branches` is exactly [default branch]
   5  top-level `concurrency:` sets a `group:` and `cancel-in-progress: true`
   6  no `perl-actions/install-with-cpm` or `install-with-cpanm` step remains;
-     each step running `cpm install` directly follows a `perl-actions/setup-cpm`
-     step with `version: compat`; none in a macOS-only or Windows-only job
-     passes `--with-develop`
+     each step whose `run:` has a line starting with `cpm install` (shell
+     comments dropped) comes after a `perl-actions/setup-cpm` step with
+     `version: compat` in the same job; no such line in a macOS-only or
+     Windows-only job passes `--with-develop`
   7  no macOS-only or Windows-only job lists a perl-version below 5.24
 
 summary takes the transforms' commit SHAs and prints
@@ -85,7 +93,7 @@ import sys
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "least-privilege-gh-actions"))
-from check_workflow import Unsupported, apply_ops, compose, fence, get, item, keys, line_start, set_key, uses, write  # noqa: E402
+from check_workflow import Unsupported, apply_ops, compose, fence, get, item, keys, line_start, set_key, shell_lines, uses, write  # noqa: E402
 
 SIGNATURES = ("perldocker/perl-tester", "shogo82148/actions-setup-perl", "perl-actions/install-with-cpm", "perl-actions/install-with-cpanm")
 TESTER = "perldocker/perl-tester"
@@ -94,9 +102,13 @@ NEW_PERLS = ["5.36", "5.38", "5.40", "5.42", "5.44"]
 OLDEST = (5, 24)
 LITERAL_TAG = re.compile(r"perldocker/perl-tester:\d+\.\d+")
 MATRIX_OS = re.compile(r"\$\{\{\s*matrix\.os\s*\}\}")
-CPM_INSTALL = re.compile(r"\bcpm\s+install\b")
+CPM_INSTALL = re.compile(r"cpm\s+install\b")
 ITEM_PREFIX = re.compile(r" *- +")
 CONCURRENCY = "concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: true\n\n"
+
+
+class Skip(Exception):
+    """A valid shape a transform can't edit: the file is skipped with this reason, not exit 2."""
 
 
 def read(path):
@@ -186,7 +198,7 @@ def item_prefix(text, node):
     """The `  - ` text before a block-sequence entry on its line."""
     prefix = text[node.start_mark.index - node.start_mark.column : node.start_mark.index]
     if not ITEM_PREFIX.fullmatch(prefix) or not isinstance(node, yaml.ScalarNode):
-        raise Unsupported("a list entry to edit is not a plain `- value` line")
+        raise Skip("a list entry to edit is not a plain `- value` line; left as is")
     return prefix
 
 
@@ -261,25 +273,25 @@ def plan_4(text, root, branch, p):
         p.reason = found
         return
     if branch is None:
-        p.reason = "no default branch found; pass --default-branch"
+        p.reason = "no default branch found; left as is"
         return
     k, push = found
     b = branch_text(branch)
     branches = item(push, "branches")[1]
+    if isinstance(branches, yaml.SequenceNode) and values(branches) == [branch]:
+        return  # conformant in any shape, as verify 4 sees it
     if isinstance(push, yaml.ScalarNode) and push.tag.endswith(":null"):
         if text[k.end_mark.index] != ":":
-            raise Unsupported("push: is not followed by a colon")
+            raise Skip("push: is not followed by a colon; left as is")
         pad = " " * k.start_mark.column
         p.ops.append((k.end_mark.index, push.end_mark.index, f":\n{pad}  branches:\n{pad}    - {b}"))
     elif not isinstance(push, yaml.MappingNode) or push.flow_style:
-        raise Unsupported("on.push is not a block mapping")
+        raise Skip("on.push is not a block mapping; left as is")
     elif branches is None:
         first = push.value[0][0].start_mark
         pad = " " * first.column
         at = line_start(text, first)
         p.ops.append((at, at, f"{pad}branches:\n{pad}  - {b}\n"))
-    elif isinstance(branches, yaml.SequenceNode) and values(branches) == [branch]:
-        return
     elif isinstance(branches, yaml.SequenceNode) and branches.value and not branches.flow_style:
         first, last = branches.value[0], branches.value[-1]
         item_prefix(text, first)
@@ -287,7 +299,7 @@ def plan_4(text, root, branch, p):
     elif isinstance(branches, yaml.SequenceNode) or (isinstance(branches, yaml.ScalarNode) and branches.value):
         p.ops.append((branches.start_mark.index, branches.end_mark.index, f"[{b}]"))
     else:
-        raise Unsupported("on.push.branches is empty")
+        raise Skip("on.push.branches is empty or a mapping; left as is")
 
 
 def plan_5(text, root, branch, p):
@@ -296,13 +308,14 @@ def plan_5(text, root, branch, p):
             p.reason = "workflow-level concurrency: is already customised; left as is"
         return
     if not isinstance(root, yaml.MappingNode) or root.flow_style:
-        raise Unsupported("the workflow is not a block mapping")
+        raise Skip("the workflow is not a block mapping; left as is")
     names = keys(root)
     if "on" not in names:
         raise Unsupported("no on: key")
     after = names.index("on") + 1
-    if after == len(names):
-        raise Unsupported("on: is the last top-level key")
+    if after == len(names):  # nothing follows the on: block, so append at the end
+        p.ops.append((len(text), len(text), ("" if text.endswith("\n") else "\n") + "\n" + CONCURRENCY.rstrip("\n") + "\n"))
+        return
     at = line_start(text, root.value[after][0].start_mark)
     p.ops.append((at, at, CONCURRENCY))
 
@@ -374,15 +387,18 @@ def verify_6(root, branch):
     for k, job in jobs(root):
         steps = item(job, "steps")[1]
         steps = steps.value if isinstance(steps, yaml.SequenceNode) else []
+        ready = False
         for i, step in enumerate(steps):
             if uses(step).startswith(("perl-actions/install-with-cpm@", "perl-actions/install-with-cpanm@")):
                 out.append(f"job {fence(k)} steps[{i}]: install-with-cpm or install-with-cpanm step remains")
-            if not CPM_INSTALL.search(get(step, "run")):
+            if uses(step).startswith("perl-actions/setup-cpm@") and get(item(step, "with")[1], "version") == "compat":
+                ready = True
+            installs = [line for line in shell_lines(step) if CPM_INSTALL.match(line.strip())]
+            if not installs:
                 continue
-            prev = steps[i - 1] if i else None
-            if not (prev is not None and uses(prev).startswith("perl-actions/setup-cpm@") and get(item(prev, "with")[1], "version") == "compat"):
-                out.append(f"job {fence(k)} steps[{i}]: cpm install does not follow a setup-cpm step with version: compat")
-            if only(job) and "--with-develop" in get(step, "run"):
+            if not ready:
+                out.append(f"job {fence(k)} steps[{i}]: cpm install has no earlier setup-cpm step with version: compat")
+            if only(job) and any("--with-develop" in line for line in installs):
                 out.append(f"job {fence(k)} steps[{i}]: cpm install passes --with-develop in a macOS-only or Windows-only job")
     return out
 
@@ -416,7 +432,10 @@ def default_branch(given=None):
 
 def make_plan(n, text, root, branch):
     p = Plan()
-    PLANS[n](text, root, branch, p)
+    try:
+        PLANS[n](text, root, branch, p)
+    except Skip as exc:
+        p.ops, p.reason = [], str(exc)
     return p
 
 
