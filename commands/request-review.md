@@ -57,17 +57,19 @@ digraph code_review {
 - Base SHA: Look for recent `git log` output, gitStatus, or known commit reference
 - Head SHA: Shown in your own `git commit` output or recent git commands
 
-**If not in context, run separate git commands:**
+**If not in context, run separately; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref:**
 ```bash
 # Run these as SEPARATE tool calls, not chained
-git rev-parse origin/main  # or HEAD~1, or specific commit
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
+
+Use `HEAD~1` or a specific commit as the base only when the request or context names that range, never as a fallback when the script fails.
 
 **DON'T do this** (triggers permission prompts):
 ```bash
 # ❌ Compound command
-BASE_SHA=$(git rev-parse origin/main) && HEAD_SHA=$(git rev-parse HEAD) && echo "BASE=$BASE_SHA"
+BASE_SHA=$(python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base) && HEAD_SHA=$(git rev-parse HEAD) && echo "BASE=$BASE_SHA"
 ```
 
 ### 2. Determine What Was Implemented

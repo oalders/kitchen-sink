@@ -33,7 +33,7 @@ Sample invocations showing different ways to use the code-review-flow skill.
 
 **Demonstrates:**
 - Using provided SHAs directly (no fetching needed)
-- Symbolic references (`HEAD~3`, `origin/main`)
+- Symbolic references (`HEAD~3`)
 - Getting commit context with `git log`
 
 **When to use:** User specifies exact commits to review
@@ -60,7 +60,7 @@ Sample invocations showing different ways to use the code-review-flow skill.
 
 **Demonstrates:**
 - Reviewing complete feature branches
-- Using `git log origin/main..HEAD` for commit range
+- Using `git log <merge-base>..HEAD` for commit range
 - Comprehensive feature documentation
 - Security-focused review requests
 
@@ -73,7 +73,7 @@ Sample invocations showing different ways to use the code-review-flow skill.
 ### Getting Git SHAs (Priority Order)
 
 1. **Symbolic references** (best)
-   - `HEAD`, `origin/main`, `HEAD~1`
+   - `HEAD`, `HEAD~1` when the request names that range
    - No commands needed!
 
 2. **Context** (fast)
@@ -86,9 +86,9 @@ Sample invocations showing different ways to use the code-review-flow skill.
    git log --oneline -5
    ```
 
-4. **Git rev-parse** (last resort)
+4. **Merge-base** (no range in request or context)
    ```bash
-   git rev-parse origin/main
+   python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
    git rev-parse HEAD
    ```
 
