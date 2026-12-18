@@ -12,7 +12,7 @@ Wrapper around `superpowers:requesting-code-review` that avoids permission promp
 
 When user requests code review:
 1. Check conversation context for commit SHAs (they're usually visible in recent git output)
-2. If not in context, run separate git commands (not compound commands)
+2. If not in context, run separate commands (not compound commands)
 3. Invoke a general-purpose reviewer with the template
 
 ## Getting Git SHAs Without Prompts
@@ -21,17 +21,19 @@ When user requests code review:
 - Base SHA: Look at gitStatus, recent `git log` output, or known commit reference
 - Head SHA: Shown in your own `git commit` output or `git log`
 
-**Option 2: Run git commands separately (already allowed in most projects)**
+**Option 2: Run the commands separately**
+
+`<skill base dir>` is this skill's base directory, which the Skill tool prints on load; write the full path in each command, because a shell variable does not persist across Bash calls. If the first command exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 ```bash
 # Run these as SEPARATE Bash calls, not chained with &&
-git merge-base origin/main HEAD  # actual branch point, immune to main advancing
+python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
 
 **DON'T do this** (triggers permission prompts):
 ```bash
 # ❌ Compound command with variable assignment
-BASE_SHA=$(git merge-base origin/main HEAD) && HEAD_SHA=$(git rev-parse HEAD) && echo "BASE=$BASE_SHA HEAD=$HEAD_SHA"
+BASE_SHA=$(python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base) && HEAD_SHA=$(git rev-parse HEAD) && echo "BASE=$BASE_SHA HEAD=$HEAD_SHA"
 ```
 
 ## Invoking Code Reviewer
@@ -308,8 +310,7 @@ Step 8: Check for /monitor-ci (pick the first that applies)
 
 ## Integration with Permissions
 
-This skill works because:
-- `Bash(git rev-parse:*)` is typically already allowed
+This skill avoids prompts because:
 - Separate commands don't need complex shell parsing
 - Reading conversation context needs no permissions
 

@@ -33,7 +33,7 @@ Sample invocations showing different ways to use the code-review-flow skill.
 
 **Demonstrates:**
 - Using provided SHAs directly (no fetching needed)
-- Symbolic references (`HEAD~3`, `origin/main`)
+- Symbolic references (`HEAD~3`, a user-named `origin/main`)
 - Getting commit context with `git log`
 
 **When to use:** User specifies exact commits to review
@@ -60,7 +60,7 @@ Sample invocations showing different ways to use the code-review-flow skill.
 
 **Demonstrates:**
 - Reviewing complete feature branches
-- Using `git log origin/main..HEAD` for commit range
+- Using `git log <merge-base>..HEAD` for commit range
 - Comprehensive feature documentation
 - Security-focused review requests
 
@@ -72,23 +72,11 @@ Sample invocations showing different ways to use the code-review-flow skill.
 
 ### Getting Git SHAs (Priority Order)
 
-1. **Symbolic references** (best)
-   - `HEAD`, `origin/main`, `HEAD~1`
-   - No commands needed!
-
-2. **Context** (fast)
-   - Check gitStatus
-   - Recent git command output
-   - Conversation history
-
-3. **Git log** (simple)
+1. **Context** - gitStatus, recent git output, conversation history
+2. **A range the request names** - `HEAD`, `HEAD~1`, etc., used directly
+3. **Merge-base** - neither gives a range; run `review_scope.py --merge-base` then `git rev-parse HEAD` as separate calls, and stop if the script exits non-zero
    ```bash
-   git log --oneline -5
-   ```
-
-4. **Git rev-parse** (last resort)
-   ```bash
-   git rev-parse origin/main
+   python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
    git rev-parse HEAD
    ```
 
@@ -207,7 +195,7 @@ summary `body` instead, so nothing is dropped.
 
 1. **Always provide context** - Even if minimal, explain what was built
 2. **Keep reviews focused** - One feature/fix per review
-3. **Use symbolic refs** - Avoid unnecessary SHA resolution
+3. **Use symbolic refs when the request names the range** - Avoid unnecessary SHA resolution
 4. **Check gitStatus first** - Information is already there
 5. **Document requirements** - Link to issues, plans, or describe inline
 6. **Post to PR if exists** - Keeps review discussion centralized

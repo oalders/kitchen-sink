@@ -24,9 +24,9 @@ Don't use when:
 
 ### 1. Get Git SHAs
 
-Check conversation context first. If not available, run as separate Bash calls:
+Check conversation context first. If not available, run separately; if the first exits non-zero, stop and report its message; never fall back to a hardcoded ref.
 ```bash
-git merge-base origin/main HEAD
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/shepherd-pr-repair/review_scope.py --merge-base
 git rev-parse HEAD
 ```
 

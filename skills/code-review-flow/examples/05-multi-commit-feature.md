@@ -22,8 +22,10 @@ Status: (clean)
 
 *Gets commit range:*
 ```bash
-git log --oneline origin/main..HEAD
+python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
+git log --oneline <merge-base>..HEAD
 ```
+`<merge-base>` is the SHA the script printed.
 
 Output:
 ```
@@ -89,12 +91,12 @@ Complete authentication system with:
 
 ## Git Range to Review
 
-**Base:** origin/main
+**Base:** <merge-base> (from `review_scope.py --merge-base`)
 **Head:** HEAD
 
 ```bash
-git diff --stat origin/main..HEAD
-git diff origin/main..HEAD
+git diff --stat <merge-base>..HEAD
+git diff <merge-base>..HEAD
 ```
 
 ## Review Focus

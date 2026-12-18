@@ -5,7 +5,7 @@
 **DON'T:**
 ```bash
 # This triggers permission prompts!
-BASE_SHA=$(git rev-parse origin/main) && HEAD_SHA=$(git rev-parse HEAD) && echo "$BASE_SHA..$HEAD_SHA"
+BASE_SHA=$(python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base) && HEAD_SHA=$(git rev-parse HEAD) && echo "$BASE_SHA..$HEAD_SHA"
 ```
 
 **WHY:** Compound commands with variable assignments require shell execution permissions.
@@ -13,16 +13,12 @@ BASE_SHA=$(git rev-parse origin/main) && HEAD_SHA=$(git rev-parse HEAD) && echo 
 **DO INSTEAD:**
 ```bash
 # Run as separate commands
-git rev-parse origin/main
+python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
 ```
 Then in a separate call:
 ```bash
 git rev-parse HEAD
 ```
-
-Or better yet, use symbolic references directly:
-- **Base:** `origin/main`
-- **Head:** `HEAD`
 
 ---
 
@@ -37,7 +33,7 @@ git rev-parse HEAD~1
 git rev-parse HEAD
 ```
 
-**WHY:** For simple cases, you can use symbolic references directly!
+**WHY:** The request names the range (the last commit), so `HEAD~1` can be used directly!
 
 **DO INSTEAD:**
 ```
@@ -124,7 +120,7 @@ Check the system prompt first before running redundant commands.
 
 ## ✅ Best Practices Summary
 
-1. **Use symbolic references** (`HEAD`, `origin/main`) instead of resolving to SHAs
+1. **Use symbolic references** (`HEAD`, `HEAD~1`) when the request names the range, instead of resolving to SHAs
 2. **Check context first** - gitStatus, recent command output, conversation history
 3. **Provide clear context** - explain what was built and why
 4. **Keep reviews focused** - one feature/fix at a time
@@ -136,10 +132,9 @@ Check the system prompt first before running redundant commands.
 ## Quick Reference: Getting SHAs
 
 **Priority Order:**
-1. **Use symbolic references** - `HEAD`, `origin/main`, `HEAD~1`
-2. **Check context** - gitStatus, recent git output
-3. **Run simple git log** - `git log --oneline -5`
-4. **Last resort** - `git rev-parse` (separate commands)
+1. **Context** - gitStatus, recent git output, conversation history
+2. **A range the request names** - `HEAD`, `HEAD~1`, etc., used directly
+3. **Merge-base** - neither gives a range; run `review_scope.py --merge-base` then `git rev-parse HEAD` as separate calls, and stop if the script exits non-zero
 
 **Never:**
 - Compound commands with `&&`

@@ -39,7 +39,7 @@ but currently they sort alphabetically (100m, 10m, 50m)
 
 *Gets base SHA:*
 ```bash
-git log --oneline origin/main -1
+python3 <skill base dir>/../shepherd-pr-repair/review_scope.py --merge-base
 ```
 Output: `4f940124`
 
@@ -77,7 +77,7 @@ Changes:
 
 ## Git Range to Review
 
-**Base:** 4f940124 (origin/main)
+**Base:** 4f940124 (merge-base)
 **Head:** d0e856b
 
 git diff --stat 4f940124..d0e856b
