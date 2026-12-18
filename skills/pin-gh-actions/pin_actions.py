@@ -30,8 +30,8 @@ name decides.
 
 verify: one record {file, line, report} per failure, nothing else. A line fails
 unless it is `@<40-hex> # <tag>` with <tag> resolving to that SHA; resolving by
-tag, not by SHA, catches fork-only commits. `.github/dependabot.yml` fails
-(`line` null) unless it has an `updates` entry with
+tag, not by SHA, catches fork-only commits. `.github/dependabot.yml` (or
+`.yaml`) fails (`line` null) unless it has an `updates` entry with
 `package-ecosystem: github-actions`.
 
 latest: {repo, tag, sha} for the latest release, chosen and narrowed as for
@@ -44,6 +44,7 @@ than with HTTP 404/422.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -56,11 +57,14 @@ QUOTED = re.compile(r"""^(["'])(.*)\1$""")
 PINNED = re.compile(r"@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s*(\S+)")
 SHA = re.compile(r"^[0-9a-f]{40}$")
-REPO = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
-SEGMENT = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+# A repo name or path segment may start with `.` (`org/.github`, `.github/workflows`)
+# but may not be `.` or `..`, which would walk the `gh api` path.
+NAME = r"(?!\.\.?$)[A-Za-z0-9_.-]+"
+REPO = re.compile(rf"^[A-Za-z0-9_-][A-Za-z0-9_.-]*/{NAME}$")
+SEGMENT = re.compile(rf"^{NAME}$")
 TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)*$")
 SEMVER = re.compile(r"^v?[0-9]+(\.[0-9]+)*$")
-DEPENDABOT = ".github/dependabot.yml"
+DEPENDABOT = (".github/dependabot.yml", ".github/dependabot.yaml")
 
 
 class Invalid(Exception):
@@ -143,15 +147,20 @@ class Resolver:
     def _api(self, *args):
         """Return stdout, or None on HTTP 422; raise RepoMissing on 404, else GhError."""
         if args not in self.cache:
-            p = self.run(["gh", "api", *args], capture_output=True, text=True)
+            try:
+                p = self.run(["gh", "api", *args], capture_output=True, text=True)
+            except OSError as e:  # gh missing or not executable, not a file read
+                raise GhError from e
             if p.returncode == 0:
                 self.cache[args] = p.stdout
             elif "(HTTP 422)" in p.stderr:
                 self.cache[args] = None
             elif "(HTTP 404)" in p.stderr:
-                raise RepoMissing
+                self.cache[args] = RepoMissing
             else:
                 raise GhError
+        if self.cache[args] is RepoMissing:
+            raise RepoMissing
         return self.cache[args]
 
     def tag_sha(self, repo, tag):
@@ -260,9 +269,9 @@ def verify_line(resolver, file, lineno, value, comment):
     return None
 
 
-def dependabot_ok():
+def dependabot_ok(path):
     try:
-        with open(DEPENDABOT, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             doc = yaml.safe_load(fh)
     except FileNotFoundError:
         return False
@@ -277,8 +286,9 @@ def verify(resolver, files):
             report = verify_line(resolver, f, lineno, value, comment)
             if report:
                 out.append({"file": f, "line": lineno, "report": report})
-    if not dependabot_ok():
-        out.append({"file": DEPENDABOT, "line": None, "report": f"{DEPENDABOT}: no package-ecosystem: github-actions entry"})
+    path = next((p for p in DEPENDABOT if os.path.exists(p)), DEPENDABOT[0])
+    if not dependabot_ok(path):
+        out.append({"file": path, "line": None, "report": f"{path}: no package-ecosystem: github-actions entry"})
     return out
 
 

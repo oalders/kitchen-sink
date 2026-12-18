@@ -28,7 +28,7 @@ The `persist-credentials: false` comes from `kitchen-sink:least-privilege-gh-act
 
 Apply this to each in-scope `uses:` line you add, bump, or edit. When another skill or a request applies this skill to a whole file, every in-scope line in it counts as edited.
 
-1. **New line:** run `python3 <PA> latest <owner>/<repo>` and write `uses: <owner>/<repo>[/path]@<sha> # <tag>` from its record, or relay its `report` and add no line. Never assume a `v1` exists: `oalders/install-ubi-action`, for example, only has `v0.0.x` tags.
+1. **New or bumped line:** run `python3 <PA> latest <owner>/<repo>` and write `uses: <owner>/<repo>[/path]@<sha> # <tag>` from its record, keeping the line's `/path`, or relay its `report` and add or change nothing. Never assume a `v1` exists: `oalders/install-ubi-action`, for example, only has `v0.0.x` tags.
 2. **Existing lines:** run `python3 <PA> classify <file>...`. On exit 2, edit nothing and relay its stderr line. For each record of a line you are editing:
    - `branch` with a `replacement`: it moves the ref to the latest release. Decide whether that version change is acceptable for the workflow; if so, write it as the next item says and note the change in the commit message, else leave the line and say why;
    - other records with a `replacement`: replace the line's `uses:` value and any trailing comment with it; this pins the ref the line already had and is not a version change;
@@ -37,8 +37,8 @@ Apply this to each in-scope `uses:` line you add, bump, or edit. When another sk
 
 ## Dependabot
 
-If `.github/dependabot.yml` has no `package-ecosystem: github-actions` entry, add one with `directory: /` and `schedule.interval: weekly` (create the file with `version: 2` and an `updates:` list if it does not exist), then apply `kitchen-sink:tune-dependabot-config` to add its groups and cooldown — follow its steps inline, since a subagent can't invoke slash commands. Without the entry, pinned SHAs never get bumped. If the repo has composite actions in subdirectories (e.g. `.github/actions/*/action.yml`), the entry uses `directories:` listing `/` plus each of those directories instead of `directory: /`, so their pins get bumped too.
+If `.github/dependabot.yml` (or `.yaml`) has no `package-ecosystem: github-actions` entry, add one with `directory: /` and `schedule.interval: weekly` (create the file with `version: 2` and an `updates:` list if it does not exist), then apply `kitchen-sink:tune-dependabot-config` to add its groups and cooldown — follow its steps inline, since a subagent can't invoke slash commands. Without the entry, pinned SHAs never get bumped. If the repo has composite actions in subdirectories (e.g. `.github/actions/*/action.yml`), the entry uses `directories:` listing `/` plus each of those directories instead of `directory: /`, so their pins get bumped too.
 
 ## Verify
 
-`python3 <PA> verify <file>...` for the edited files exits 0. Fix each failure it prints on a line you edited and relay the rest; on exit 2, relay its stderr line.
+`python3 <PA> verify <file>...` for the edited files exits 0; it exits 1 when it prints failures. Fix each failure on a line you edited, and one with `line` null per Dependabot above; relay the rest. On exit 2, relay its stderr line.
