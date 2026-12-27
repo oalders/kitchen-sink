@@ -206,9 +206,11 @@ Transform 9's reported items are the entries the drift rule in the `check_workfl
         For transform 9, run the skill's `--apply` on each in-scope file and record that run's `reports` and `violations`; step 2d then verifies the file.
         For transforms 6 and 8, skip any file that is already conformant for this transform (idempotent no-op for that file): for transform 6, `perl_ci.py verify 6` passes on it; for transform 8, conformant also requires a `github-actions` entry in `.github/dependabot.yml`.
      c. For transforms 6 and 8, write the remaining changed files.
-     d. For transforms 6, 8 and 9, verify each changed file (see
-        Verification; `transform` already verified 1–5 and 7 before
-        writing); for transform 9 only exit 2 is a failure. On failure, stop
+     d. For transform 6, verify every in-scope file, changed or not, so a
+        file with nothing to convert that still fails stops the run; for
+        transforms 8 and 9, verify each changed file (see Verification;
+        `transform` already verified 1–5 and 7 before writing); for
+        transform 9 only exit 2 is a failure. On failure, stop
         with a clear message; leave files unstaged for inspection.
      e. Stage the changed files and commit with `workflow: <transform description>`.
 3. Apply tune-gh-actions-timeouts inline to every in-scope file (its own
@@ -431,7 +433,7 @@ After **each** transform's edit, before committing:
 | # | Check |
 |---|---|
 | 1–5, 7 | none here: `perl_ci.py transform` writes a file only when it passes that transform's verify |
-| 6 | `python3 <skill base dir>/perl_ci.py verify 6 <changed files>` exits 0; it parses each file and checks transform 6's assertion from its docstring. Exit 1 prints one line per failure; exit 2 means a file doesn't parse |
+| 6 | `python3 <skill base dir>/perl_ci.py verify 6 <in-scope files>` exits 0; it parses each file and checks transform 6's assertion from its docstring. Exit 1 prints one line per failure; exit 2 means a file doesn't parse |
 | 8 | `python3 -c 'import yaml, sys; yaml.safe_load(open(sys.argv[1]))' <file>` succeeds for each changed file, and the `kitchen-sink:pin-gh-actions` Verify checks pass for every in-scope workflow and `.github/dependabot.yml` |
 | 9 | the `kitchen-sink:least-privilege-gh-actions` Verify passes for every in-scope workflow; a relayed violation counts among transform 9's reported items and does not stop the run, and only exit 2 fails it |
 | timeouts | see `tune-gh-actions-timeouts` Verification |
