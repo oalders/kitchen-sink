@@ -58,7 +58,7 @@ It prints `reviewers` (in dispatch order, each with `fires`, `reason` and `extra
 
 - `fires: true`: dispatch it.
 - `fires: false`: skip it; its `reason` is the skip reason.
-- `fires: "candidate"`: judge that reviewer's candidates, reading each file at its line: is it a real route, client-side interaction, content page, design-handoff bundle, or command-string change (not just a version or dependency)? For a `route` or `interaction` candidate, also check whether the same diff adds or updates an e2e test exercising it. Dispatch the reviewer if any candidate is real (and, for route/interaction, uncovered); otherwise skip it, giving your judgement as the reason.
+- `fires: "candidate"`: judge that reviewer's candidates, reading each file at its line: is it a real route, client-side interaction, content page, design-handoff bundle, or command-string change (not just a version or dependency)? An `seo` candidate is real if it changes a page's head/meta output, a published URL or slug, or a redirect; a `geo` one if it changes published content, JSON-LD, or author/About info. For a `route` or `interaction` candidate, also check whether the same diff adds or updates an e2e test exercising it. Dispatch the reviewer if any candidate is real (and, for route/interaction, uncovered); otherwise skip it, giving your judgement as the reason.
 
 Judge `route` and `interaction` candidates even when `/playwright-review` fires on test files, and pass the real, uncovered ones to it as step 4's ADDITIONAL FOCUS lines; flag missing coverage for an interaction as **Important**. Interactions count even when the diff reuses an existing server route: backend tests (handler, template-render) don't cover the click → request → response → DOM/redirect path.
 

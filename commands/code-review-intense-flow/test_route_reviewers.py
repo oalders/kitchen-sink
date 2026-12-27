@@ -31,12 +31,12 @@ class Case(unittest.TestCase):
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def commit(self, files=None, remove=(), rename=None):
-        """Write files ({path: text}), delete paths, rename (old, new); commit and return the SHA."""
+        """Write files ({path: str or bytes}), delete paths, rename (old, new); commit and return the SHA."""
         for path, text in (files or {}).items():
             full = os.path.join(self.dir, path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as fh:
-                fh.write(text)
+            with open(full, "wb") as fh:
+                fh.write(text if isinstance(text, bytes) else text.encode())
         for path in remove:
             self.git("rm", "-q", path)
         if rename:
@@ -106,6 +106,28 @@ class RouteTest(Case):
         v = self.route({"x": "1"}, {"pages/café.html": '<button onclick="go()">x</button>\n'})
         self.assertIs(self.fires(v)["frontend"], True)
         self.assertIn(("interaction", "pages/café.html", 1), self.kinds(v, "playwright"))
+
+    def test_spaced_path_keeps_its_added_lines(self):
+        # git ends a "+++ " name holding a space with a tab, quoted or not.
+        v = self.route({"x": "1"}, {"pages/my dir/a b.html": "<button>x</button>\n",
+                                    "pages/my dir/café b.html": "<button>y</button>\n"})
+        self.assertLessEqual({("interaction", "pages/my dir/a b.html", 1), ("interaction", "pages/my dir/café b.html", 1)},
+                             self.kinds(v, "playwright"))
+
+    def test_non_utf8_content_still_routes(self):
+        toml = os.fsdecode(b"caf\xe9.toml")  # a Latin-1 name must round-trip into git show
+        v = self.route({"x": "1"}, {"pages/a.html": "caf\xe9 <p>\n".encode("latin-1") + b"<button>x</button>\n",
+                                    toml: '[tool.x]\nrun = "a"\n'})
+        self.assertIs(self.fires(v)["embedded-script"], True)
+        self.assertIn(("interaction", "pages/a.html", 2), self.kinds(v, "playwright"))
+
+    def test_deeply_nested_package_json_is_a_candidate(self):
+        v = self.route({"x": "1"}, {"package.json": "[" * 100000 + "]" * 100000})
+        self.assertEqual(self.fires(v)["embedded-script"], "candidate")
+
+    def test_slug_in_code_and_permalink_in_config_are_seo_candidates(self):
+        v = self.route({"x": "1"}, {"lib/text.py": "def slugify(s):\n    return s\n", "_config.yml": "permalink: /:title/\n"})
+        self.assertLessEqual({("seo", "lib/text.py", 1), ("seo", "_config.yml", 1)}, self.kinds(v, "seo"))
 
     def test_empty_diff_exits_nonzero(self):
         sha = self.commit({"x": "1"})
@@ -191,11 +213,14 @@ class ScopeTest(Case):
 
     def test_rebase_delta_with_no_files_exits_nonzero(self):
         self.commit({"x": "1"})
-        self.run_script("route", "--scope", self.scope({"mode": "rebase-delta", "files": []}), ok=False)
+        proc = self.run_script("route", "--scope", self.scope({"mode": "rebase-delta", "files": []}), ok=False)
+        self.assertIn("empty diff: the scope lists no files", proc.stderr)
 
     def test_reviewed_mode_exits_nonzero(self):
-        sha = self.commit({"x": "1"})
-        self.run_script("route", "--base", sha, "--head", sha, "--scope", self.scope({"mode": "reviewed"}), ok=False)
+        base, head = self.commit({"x": "1"}), self.commit({"x": "2"})
+        proc = self.run_script("route", "--base", base, "--head", head, "--scope", self.scope({"mode": "reviewed"}),
+                               ok=False)
+        self.assertIn("scope mode 'reviewed' has nothing to route", proc.stderr)
 
 
 class SummaryTest(Case):
@@ -214,7 +239,8 @@ class SummaryTest(Case):
         self.assertEqual(counts, {"critical": 1, "important": 2, "minor": 1, "pre_existing": 1})
 
     def test_bad_severity_exits_nonzero(self):
-        self.summary([{"lens": "general", "severity": "high"}], ok=False)
+        proc = self.summary([{"lens": "general", "severity": "high"}], ok=False)
+        self.assertIn("bad finding:", proc.stderr)
 
 
 if __name__ == "__main__":

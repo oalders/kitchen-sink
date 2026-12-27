@@ -17,8 +17,10 @@ reviewer's candidates). `reason` is fixed wording plus matched paths, for the
 `candidates` are {reviewer, kind, file, line, text} heuristic hits: `line` is
 1-based in HEAD for an added-line hit, else null; `text` is fixed wording,
 never diff content. Line heuristics scan added lines only: route patterns in
-any non-test code file; interaction, head/meta, slug and JSON-LD patterns in
-page, template and JS files.
+any non-doc, non-test file; slug/permalink, slug-function and redirect
+patterns in any non-test file (config, code and markdown included);
+interaction, head/meta, Open Graph/Twitter Card and JSON-LD patterns in page,
+template and JS files.
 
 --scope FILE is a review_scope.py scope.json. `rebase-delta` routes over its
 `files` (--base/--head unused) and fires only general, security and
@@ -58,7 +60,13 @@ def load_review_scope():
 
 
 rs = load_review_scope()
-git = rs.git
+
+
+def git(*args):
+    # surrogateescape: non-UTF-8 content must still route, and a non-UTF-8 path round-trips back into git show.
+    return rs.git(*args, errors="surrogateescape")
+
+
 DIFF = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M")
 
 DOC_EXT = {".md", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf"}  # no .svg: it can carry script
@@ -96,7 +104,10 @@ INTERACTION_RES = [(re.compile(p, re.I), t) for p, t in (
 SEO_RES = [(re.compile(p, re.I), t) for p, t in (
     (r"<head\b|<title\b|<meta\b|rel=['\"]?canonical", "head/meta tag"),
     (r"\b(og|twitter):\w", "Open Graph/Twitter Card tag"),
-    (r"^\s*(slug|permalink)\s*:", "slug/permalink value"),
+)]
+URL_RES = [(re.compile(p, re.I), t) for p, t in (
+    (r"^\s*(slug|permalink)\s*[:=]", "slug/permalink value"),
+    (r"slugify|(def|function|sub)\s+\w*slug", "slug-generating function"),
     (r"redirect", "redirect rule"),
 )]
 JSONLD_RE = re.compile(r"application/ld\+json|\"@context\"")
@@ -200,9 +211,10 @@ def added_lines(base_sha, head_sha):
         if line.startswith("diff --git "):
             path, header = None, True
         elif header and line.startswith("+++ "):
-            name = line[4:]
+            # git appends a tab to a name holding a space; an unquoted name never holds a tab itself.
+            name = line[4:].rstrip("\t")
             if name.startswith('"'):
-                name = codecs.escape_decode(name[1:-1].encode())[0].decode("utf-8")
+                name = codecs.escape_decode(name[1:-1].encode())[0].decode("utf-8", "surrogateescape")
             path = name[2:] if name.startswith("b/") else None
         elif line.startswith("@@"):
             header, lineno = False, int(HUNK_RE.match(line).group(1))
@@ -220,7 +232,7 @@ def scripts_differ(old, new, parse, pick):
     """True/False whether the picked command entries differ; None when either side won't parse."""
     try:
         return pick(parse(old) if old is not None else {}) != pick(parse(new) if new is not None else {})
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
 
 
@@ -303,9 +315,13 @@ def route(files, renames_deleted, added, trees, read, only=None):
                 cand("embedded-script", "embedded-script", p, None, "CI/tool config changed: check for command-string edits")
         for p, lines in sorted(added.items()):
             code = not is_doc(p) and not is_test(p)
-            # Head tags, JSON-LD, redirects and browser interactions live in markup, pages and JS, not backend code.
+            # Head tags, JSON-LD and browser interactions live in markup, pages and JS, not backend code.
             page = (code or is_content(p)) and (ext(p) in UI_EXT | CONTENT_EXT or TEMPLATE_DIRS & set(dirs(p)))
             for n, text in lines:
+                # Slugs, permalinks and redirects also live in config, code and front matter.
+                for rx, label in URL_RES if not is_test(p) else ():
+                    if rx.search(text):
+                        cand("seo", "seo", p, n, f"added line matches a {label}")
                 for rx, label in ROUTE_RES if code else ():
                     if rx.search(text):
                         cand("playwright", "route", p, n, f"added line matches a {label}")

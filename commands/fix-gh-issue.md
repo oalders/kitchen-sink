@@ -209,7 +209,7 @@ Write them as part of implementation, not as review remediation:
 
 #### 8. Code review (required)
 
-- Run **`/code-review-intense-flow`** (via the Skill tool) on the final HEAD, whatever the change size — on the SDD path too, even though tasks were reviewed along the way. It is the single source of truth for routing (its step 3 script). Don't substitute `/code-review-flow`, a single specialist, or hand-picked reviewers; that drops the always-on general and security passes.
+- Run **`/code-review-intense-flow`** (via the Skill tool) on the final HEAD, whatever the change size — on the SDD path too, even though tasks were reviewed along the way. It is the single source of truth for routing (its step 3 script). Don't substitute `/code-review-flow`, a single specialist, or hand-picked reviewers; that drops the always-on general pass and the default security pass.
 - **Caller only**: never run it inside the implementation subagent; the caller judges its findings and runs the loop below.
 - **Enforced by the `require-review-before-pr` hook**: `gh pr create`/`gh pr ready` are denied on a `fix-NNN` branch until a recorded intense-flow review covers the whole branch up to the current HEAD, so every fix commit needs a re-review. Never chain `git commit` with `gh pr create`/`ready` in one Bash call.
 

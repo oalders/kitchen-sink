@@ -43,10 +43,11 @@ class Full(Exception):
     """Fall back to a full review, for the reason given."""
 
 
-def git(*args, stdin=None):
+def git(*args, stdin=None, errors=None):
     try:
         # --literal-pathspecs: a file name like ':(exclude)x' must not act as pathspec magic.
-        proc = subprocess.run(["git", "--literal-pathspecs", *args], input=stdin, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(["git", "--literal-pathspecs", *args], input=stdin, capture_output=True, text=True,
+                              errors=errors, timeout=60)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise Full(f"git {args[0]} failed: {exc}") from None
     if proc.returncode != 0:
