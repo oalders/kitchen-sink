@@ -475,7 +475,9 @@ def detect(path=None):
 def summary(shas):
     paths = set()
     for sha in shas:
-        r = git("show", "--name-only", "--format=", sha)
+        if not re.fullmatch(r"[0-9a-f]{7,64}", sha):
+            raise Unsupported("summary takes commit SHAs only")
+        r = git("show", "--name-only", "--format=", "--end-of-options", sha)
         if r.returncode:
             raise Unsupported("git show failed for a SHA")
         paths.update(filter(None, r.stdout.splitlines()))

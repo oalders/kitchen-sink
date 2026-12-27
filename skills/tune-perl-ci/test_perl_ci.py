@@ -405,6 +405,12 @@ class PerlCI(unittest.TestCase):
         self.assertEqual(perl_ci.summary(shas), "Applied 2 transforms across 2 files in 2 commits")
         self.assertEqual(self.cli("summary", "0" * 40)[0], 2)
 
+    def test_summary_rejects_an_option_as_a_sha(self):
+        self.git("init", "-q")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.assertEqual(self.cli("summary", "--", "--output=out")[0], 2)
+        self.assertFalse(os.path.exists("out"))
+
     # The SKILL.md worked example
 
     def test_worked_example(self):
