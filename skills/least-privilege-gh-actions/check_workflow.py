@@ -294,12 +294,17 @@ def triggers(root):
     return set()
 
 
-def analyse(text, untrusted=(), trusted=()):
+def compose(text):
+    """The root node of text; a parse error is Unsupported."""
     try:
-        root = yaml.compose(text)
+        return yaml.compose(text)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         raise Unsupported(f"YAML does not parse (line {mark.line + 1})" if mark else "YAML does not parse") from None
+
+
+def analyse(text, untrusted=(), trusted=()):
+    root = compose(text)
     jobs_node = item(root, "jobs")[1]
     if not isinstance(jobs_node, yaml.MappingNode):
         raise Unsupported("no jobs: mapping")
@@ -533,6 +538,17 @@ def render(path, entry):
     return dict(entry, text=f"{where}: {entry['code']} ({entry['severity']}): {NOTES[entry['code']]}")
 
 
+def apply_ops(text, ops):
+    """text with each (start, end, new) op applied; new's newlines follow the file's line ending."""
+    # An edit to an anchored node would also change every alias of it.
+    if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):
+        raise Unsupported("file uses YAML aliases; not edited")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    for start, end, new in sorted(ops, key=lambda op: op[0], reverse=True):
+        text = text[:start] + new.replace("\n", nl) + text[end:]
+    return text
+
+
 def write(path, text):
     """Replace path with text, refusing a write that would land on another file or outside the cwd."""
     real, root = os.path.realpath(path), os.path.realpath(os.getcwd())
@@ -556,7 +572,6 @@ def check(path, apply=False, verify_=False, cannot_tell=(), untrusted=(), truste
     """The verdict dict for path, applying edits first when asked."""
     with open(path, encoding="utf-8", newline="") as fh:  # keep CRLF line endings
         text = fh.read()
-    nl = "\r\n" if "\r\n" in text else "\n"
     analysis = analyse(text, untrusted, trusted)
     unknown = (set(cannot_tell) | set(untrusted) | set(trusted)) - {j.key for j in analysis[2]}
     if unknown:
@@ -566,11 +581,7 @@ def check(path, apply=False, verify_=False, cannot_tell=(), untrusted=(), truste
     edits, ops = plan(text, analysis, cannot_tell)
     found = reports(analysis, cannot_tell)
     if apply and ops:
-        # An edit to an anchored node would also change every alias of it.
-        if any(isinstance(e, yaml.AliasEvent) for e in yaml.parse(text)):
-            raise Unsupported("file uses YAML aliases; not edited")
-        for start, end, new in sorted(ops, key=lambda op: op[0], reverse=True):
-            text = text[:start] + new.replace("\n", nl) + text[end:]
+        text = apply_ops(text, ops)
         after = analyse(text, untrusted, trusted)
         if plan(text, after, cannot_tell)[0]:
             raise Unsupported("edits did not converge; file not written")
