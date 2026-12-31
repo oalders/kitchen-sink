@@ -582,7 +582,7 @@ After editing `dist.ini`, re-run `dzil build --no-tgz` and confirm `.githooks/pr
 
 ### 7. SHA-pin `uses:` refs
 
-**What:** apply `kitchen-sink:pin-gh-actions` to the whole of `.github/workflows/lint.yml`, including its `.github/dependabot.yml` step; both files' edits go in this transform's one commit. Skip when `.github/workflows/lint.yml` does not exist.
+**What:** apply `kitchen-sink:pin-gh-actions` to the whole of `.github/workflows/lint.yml`, including its `.github/dependabot.yml` step; both files' edits go in this transform's one commit. Load that skill with the Skill tool; it prints `Base directory for this skill: <dir>`, the `<skill base dir>` of its `pin_actions.py`. Skip when `.github/workflows/lint.yml` does not exist.
 
 **Why its own transform:** an existing `lint.yml` that T5 leaves alone (already gated, or drift) still needs its tag pins fixed, and a separate commit keeps that revertable.
 
